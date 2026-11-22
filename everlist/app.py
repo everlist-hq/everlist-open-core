@@ -180,6 +180,18 @@ CHECKOUT_RESEND_COOLDOWN = int(os.environ.get("HUB_CHECKOUT_RESEND_COOLDOWN", "6
 CHECKOUT_MAX_ATTEMPTS = 5
 CHECKOUT_PROVIDER = os.environ.get("HUB_CHECKOUT_PROVIDER", "").strip()
 CHECKOUT_SESSIONS = {}  # sid -> session dict; persisted in state.json
+# Fiat on-ramp seam (docs/legal/fiat-seam-provider-agnostic-2026-11-21.md):
+# provider-agnostic topup sessions. A topup session pins the deposit address
+# (the PINNED escrow contract) + EXACT amount + asset + TTL; the deposit is
+# proven ONLY by chain reads (M7/M14 for fiat: provider webhooks are hints,
+# never truth). Fail-closed: HUB_TOPUP_ASSET unset = the seam answers honest
+# 503s and no sessions exist. No provider adapter ships here; evm_topup's
+# TopupProvider is the inert interface stub until provider keys arrive.
+TOPUP_ASSET = os.environ.get("HUB_TOPUP_ASSET", "").strip()
+TOPUP_TTL_DEFAULT = int(os.environ.get("HUB_TOPUP_TTL", "3600"))
+TOPUP_TTL_MIN = int(os.environ.get("HUB_TOPUP_TTL_MIN", "60"))
+TOPUP_TTL_MAX = int(os.environ.get("HUB_TOPUP_TTL_MAX", "86400"))
+TOPUP_SESSIONS = {}  # tid -> topup session dict (evm_topup shape); persisted
 
 _AUTH_HITS_CAP = 100_000  # bound memory vs source-spoofing floods
 TRUST_PROXY = os.environ.get("HUB_TRUST_PROXY", "") == "1"  # behind reverse proxy only
@@ -225,8 +237,10 @@ def _checkout_face(sess):
             "fee_note": "no EverList buyer fee - the price is what you pay",
             "payment_terms": sess["terms"],
             "identity_label": VERTICAL_SCHEMAS[listing["vertical"]]["booking"]["identity"]}
-    # Payment request for wallet-pay rail (only in testnet, only for paid listings)
-    if total_c > 0 and PAY_MODE == "testnet":
+    # Payment request for wallet-pay rail (only in testnet, only for paid
+    # listings); fiat-topup sessions have NO x402 payment request - their
+    # money enters as a chain-proven escrow deposit, not a wallet signature.
+    if total_c > 0 and PAY_MODE == "testnet" and not sess.get("topup"):
         _recv = str(listing.get("receive_addr") or PAYTO).lower()
         resp["payment_request"] = {
             "listing_id": listing["id"],
@@ -238,6 +252,19 @@ def _checkout_face(sess):
             "units": str(int(round((total_c / 100.0) * 1_000_000))),
         }
     return resp
+
+
+def _topup_pub(t):
+    """Public face of a topup session: chain-derived evidence only, no secrets."""
+    d = t.get("deposit") or {}
+    return {"tid": t.get("tid"), "status": t.get("status"),
+            "deposit_address": t.get("deposit_address"), "asset": t.get("asset"),
+            "amount": t.get("amount"), "amount_micro": t.get("amount_micro"),
+            "expires": t.get("expires"), "attempts": int(t.get("attempts", 0)),
+            "deposit": ({k: d.get(k) for k in ("escrow_id", "escrow", "state_name",
+                                               "amount", "amount_micro", "tx",
+                                               "proven_at")} if d else None),
+            "landed_booking": t.get("landed_booking") or None}
 
 _CHECKOUT_MAIL_HITS = {}  # sha256(email) -> [timestamps]: anti email-bombing
 
@@ -625,6 +652,7 @@ def _persist_locked():
     snap = {"listings": LISTINGS, "bookings": BOOKINGS, "ledger": LEDGER,
             "idempotency": IDEMPOTENCY, "accounts": ACCOUNTS, "id_counters": ID_COUNTERS,
             "checkout": CHECKOUT_SESSIONS,
+            "topup": TOPUP_SESSIONS,  # fiat seam: durable topup sessions
             "nonces": {n: e for n, e in getattr(hublib, "_NONCES", {}).items()},
             "x402_nonces": (x402verify.snapshot_used_nonces() if PAY_MODE == "testnet" else {}),
             "settlements": (SETTLEMENTS.snapshot() if PAY_MODE == "testnet" else {}),
@@ -653,6 +681,7 @@ def _load_state():
         IDEMPOTENCY.update(snap.get("idempotency", {}))
         ACCOUNTS.update(snap.get("accounts", {}))
         CHECKOUT_SESSIONS.update(snap.get("checkout", {}))  # TRACK E: durable checkout sessions
+        TOPUP_SESSIONS.update(snap.get("topup", {}))  # fiat seam: durable topup sessions
         ID_COUNTERS.update(snap.get("id_counters", {}))
         EARNINGS.update(snap.get("earnings", {}))   # W3.4: private earnings mirror
         TICKETS.update(snap.get("tickets", {}))     # T5: QR tickets
@@ -1994,13 +2023,17 @@ def _openapi_spec():
             "/accounts/email/bind": {"post": op("Bind recovery email (code sent)", "accounts")},
             "/accounts/email/verify": {"post": op("Verify email code", "accounts")},
             "/checkout/sessions": {"post": op("Create embeddable checkout session (TRACK E)", "checkout",
-                note="Public listings carry checkout:{eligible,mode}, a non-secret UI hint; sessions revalidate all walls. Public, rate-limited. Creates a hosted checkout session (chk- capability URL) for a PUBLIC listing. FREE listings: demo rail, escrow WAIVED at booking (no money moves). PAID listings: wallet rail (E7) on testnet hubs (HUB_PAY_MODE=testnet) - the session face carries payment_request (receiver/units/asset) and the verify step takes the buyer's EIP-3009 signature; money moves exactly when the booking lands. Paid sessions are refused honestly on non-testnet hubs (TRACK E4/E5 fiat deferred). Payment terms + total are snapshotted at create; listing changes stale the session.")},
+                note="Public listings carry checkout:{eligible,mode}, a non-secret UI hint; sessions revalidate all walls. Public, rate-limited. Creates a hosted checkout session (chk- capability URL) for a PUBLIC listing. FREE listings: demo rail, escrow WAIVED at booking (no money moves). PAID listings: wallet rail (E7) on testnet hubs (HUB_PAY_MODE=testnet) - the session face carries payment_request (receiver/units/asset) and the verify step takes the buyer's EIP-3009 signature; money moves exactly when the booking lands. Paid sessions are refused honestly on non-testnet hubs (hosted-provider fiat stays deferred; the provider-agnostic topup seam (mode=topup, spec 2026-11-21) works with NO provider). Payment terms + total are snapshotted at create; listing changes stale the session.")},
             "/checkout/sessions/{sid}": {"get": op("Checkout session status", "checkout",
                 note="Capability-URL face: status, masked email, listing snapshot, total. No secrets.")},
             "/checkout/sessions/{sid}/pay": {"post": op("Checkout pay step", "checkout",
                 note="POST {email, name} binds the buyer and emails a 6-digit code (cooldown + per-address mail cap).")},
             "/checkout/sessions/{sid}/verify": {"post": op("Checkout verify step", "checkout",
-                note="POST {code} proves mailbox control (bind-or-create account, Tier-1 email law) and books through the shared booking engine. PAID sessions (wallet rail): POST {code, payment} - the buyer's EIP-3009 payment (base64 x402 envelope, signed for the session face's payment_request) is verified by the booking engine itself; money moves exactly when the booking lands (atomic pay+book; a proven code without payment returns honest 402 and burns no attempt). The 201 carries the one-time booking credentials (buyer channel only; merchant postMessage gets booking_id only).")},
+                note="POST {code} proves mailbox control (bind-or-create account, Tier-1 email law) and books through the shared booking engine. PAID sessions (wallet rail): POST {code, payment} - the buyer's EIP-3009 payment (base64 x402 envelope, signed for the session face's payment_request) is verified by the booking engine itself; money moves exactly when the booking lands (atomic pay+book; a proven code without payment returns honest 402 and burns no attempt). The 201 carries the one-time booking credentials (buyer channel only; merchant postMessage gets booking_id only). FIAT-TOPUP sessions: POST {code} only - the deposit was already chain-proven by the watcher; the landing rides escrow_ref through the same walls.")},
+            "/checkout/sessions/{sid}/topup/poll": {"post": op("Topup deposit poll (fiat seam, provider-agnostic)", "checkout",
+                note="Polls the pinned escrow contract via the hub's configured RPC and proves a HELD escrow deposit of exactly the session amount+asset within the session TTL. Chain is truth (M7/M14): provider webhooks are hints, never authority. 200 proven/watching (with honest reason), 410 expired, 503 chain unavailable (fail-closed - nothing lands without proof).")},
+            "/checkout/sessions/{sid}/topup/webhook": {"post": op("Topup provider webhook (hint-only)", "checkout",
+                note="Accepts a fiat provider webhook as a HINT on the topup session ONLY. It can never prove a deposit, bind an escrow, or land a booking; proof is exclusively the chain watcher (POST .../topup/poll). No provider adapter is configured on this hub - the seam is provider-agnostic.")},
             "/accounts/email/recover": {"post": op("Request recovery code (anti-enumeration)", "accounts")},
             "/accounts/email/recover/confirm": {"post": op("Confirm recovery -> NEW account code", "accounts")},
             "/accounts/notify/unsubscribe": {"get": op("Unsubscribe landing page (signed link from email footer)", "accounts"),
@@ -2408,13 +2441,86 @@ class Handler(BaseHTTPRequestHandler):
                 "how": "start a new checkout on the merchant site"})
         if sub == "":
             face = _checkout_face(sess)
+            tu_face = None
+            if sess.get("topup"):
+                with LOCK:
+                    _t = TOPUP_SESSIONS.get(sess["topup"])
+                if _t:
+                    tu_face = _topup_pub(_t)
             return self._json(200, {"ok": True, "sid": sid, "status": status,
                 "rail": sess["rail"], "email_masked": _checkout_mask(sess.get("email", "")),
                 "exp": sess["exp"], "pay_exp": sess.get("pay_exp", 0),
-                "booking_id": sess.get("booking_id") or None, **face})
+                "booking_id": sess.get("booking_id") or None,
+                **({"topup": tu_face} if tu_face else {}), **face})
         if sub == "pay":
             return self._checkout_pay(sess, data)
         return self._checkout_verify(sess, data)
+
+    def _topup_step(self, sid, sub, data):
+        """Fiat seam steps (spec 2026-11-21): poll = the chain-proof watcher,
+        webhook = hint-only intake. Chain data is TRUTH (M7/M14 for fiat)."""
+        import evm_topup as _et
+        with LOCK:
+            sess = CHECKOUT_SESSIONS.get(sid)
+            tu = TOPUP_SESSIONS.get((sess or {}).get("topup") or "")
+        if not sess or not tu:
+            return self._json(404, {"error": "no topup session for this checkout"})
+        if sess.get("status") == "booked":
+            return self._json(409, {"error": "already booked", "booking_id": sess.get("booking_id")})
+        if sub == "webhook":
+            # A provider claim is evidence, never truth: it lands as a HINT on
+            # the topup session and NOWHERE else - never status, never a bound
+            # deposit, never an escrow_ref, never a booking.
+            with LOCK:
+                _et.record_provider_hint(tu, data)
+                _persist_locked()
+            return self._json(202, {"ok": True, "recorded": "hint",
+                "note": "provider webhooks are hints, never truth - deposits are proven only by the chain watcher (POST /checkout/sessions/%s/topup/poll)" % sid})
+        # poll: the watcher. Claimed ids = escrow ids already bound to bookings
+        # or other topup sessions (pre-filter; _book_core re-runs the
+        # authoritative dedupe wall at landing anyway).
+        with LOCK:
+            claimed = set()
+            for b in BOOKINGS:
+                r = b.get("escrow_ref") or {}
+                if isinstance(r, dict) and r.get("type") == "arbsep-escrow":
+                    claimed.add(str(r.get("escrow_id", "")).lower())
+            for t2 in TOPUP_SESSIONS.values():
+                d2 = t2.get("deposit") or {}
+                if d2.get("escrow_id"):
+                    claimed.add(str(d2["escrow_id"]).lower())
+        tu["attempts"] = int(tu.get("attempts", 0)) + 1
+        _et.expire_if_due(tu)
+        if tu["status"] == _et.STATUS_EXPIRED:
+            with LOCK:
+                _persist_locked()
+            return self._json(410, {"status": "expired",
+                "error": "topup session expired (TTL) - start a new checkout",
+                "topup": _topup_pub(tu)})
+        if tu["status"] == _et.STATUS_PROVEN:
+            with LOCK:
+                _persist_locked()
+            return self._json(200, {"status": "proven", "topup": _topup_pub(tu)})
+        try:
+            _evm_assert_chain_id()  # F4: cached pin check before any money read
+            deposit, reason = _et.prove_deposit(tu, _evm_rpc, claimed_ids=claimed)
+        except Exception as e:
+            return self._json(503, {"status": "watching",
+                "error": "chain verification unavailable (%s: %s)" % (type(e).__name__, e),
+                "note": "fail-closed: nothing lands without chain proof - retry shortly"})
+        if deposit is None:
+            if reason == _et.RE_CHAIN_DOUBT:
+                return self._json(503, {"status": "watching",
+                    "error": "chain verification unavailable",
+                    "note": "fail-closed: nothing lands without chain proof - retry shortly"})
+            with LOCK:
+                _persist_locked()
+            return self._json(200, {"status": "watching", "reason": reason,
+                "topup": _topup_pub(tu)})
+        _et.bind_deposit(tu, deposit)
+        with LOCK:
+            _persist_locked()
+        return self._json(200, {"status": "proven", "topup": _topup_pub(tu)})
 
     def _checkout_pay(self, sess, data):
         """Pay step: bind email + name to the session and email a 6-digit code.
@@ -2505,8 +2611,25 @@ class Handler(BaseHTTPRequestHandler):
             # the signed payment rides THIS call into _book_core, so a proven
             # code without a wallet signature costs nothing (no money moved,
             # no nonce consumed) and the attempt is not burned.
+            # Fiat seam (spec 2026-11-21): money is ALREADY HELD in a
+            # chain-proven escrow; landing rides the SAME escrow_ref intake
+            # as wallet-rail bookings - no wallet signature, no x402 leg,
+            # and every F2 wall re-runs on fresh chain reads at landing.
+            _fiat_ref = None
+            if sess.get("topup"):
+                import evm_topup as _et
+                _tu = TOPUP_SESSIONS.get(sess["topup"])
+                if not _tu:
+                    return self._json(409, {"error": "topup session missing - start a new checkout"})
+                _et.expire_if_due(_tu, now=now)
+                if _tu.get("status") != _et.STATUS_PROVEN or not _tu.get("deposit"):
+                    _persist_locked()
+                    return self._json(409, {
+                        "error": "no chain-proven deposit for this topup session (status %s)" % _tu.get("status"),
+                        "how": "POST /checkout/sessions/%s/topup/poll after the deposit lands" % sess["sid"]})
+                _fiat_ref = _et.escrow_ref_for(_tu["deposit"])
             payment_b64 = ""  # free sessions move no money
-            if sess.get("total_c", 0) > 0:
+            if sess.get("total_c", 0) > 0 and _fiat_ref is None:
                 if PAY_MODE != "testnet":
                     return self._json(409, {"error": "paid checkout requires PAY_MODE=testnet on this hub"})
                 payment_b64 = str(data.get("payment", "") or "").strip()
@@ -2559,6 +2682,11 @@ class Handler(BaseHTTPRequestHandler):
         # wall guarantees listing terms == sess['terms'] at verify time)
         if listing and (listing.get("price") or 0) > 0 and _listing_is_custom_terms(listing):
             book["accepted_payment_terms"] = sess["terms"]
+        if _fiat_ref is not None:
+            # Fiat seam: the chain-proven escrow_ref rides the SAME intake as
+            # every wallet-rail booking (shape walls, chain gate, exact
+            # amount, F2b/F2c, dedupe, double-pay - zero special-casing).
+            book["escrow_ref"] = _fiat_ref
         # E7: payment rides INTO the engine - money moves exactly when the
         # booking lands (atomic pay+book). payment=None for free sessions.
         payment = payment_b64 if payment_b64 else None
@@ -2568,6 +2696,10 @@ class Handler(BaseHTTPRequestHandler):
                 sess["status"] = "booked"
                 sess["booking_id"] = str(bbody.get("id", ""))
                 sess["payment_payer"] = str(bbody.get("payment_payer") or "")
+                if sess.get("topup"):
+                    _tu3 = TOPUP_SESSIONS.get(sess["topup"])
+                    if _tu3 is not None:
+                        _tu3["landed_booking"] = str(bbody.get("id", ""))
                 _persist_locked()
                 _moved = "paid wallet rail - money moved" if (sess.get("total_c", 0) > 0) else "demo rail - no money moved"
                 return self._json(201, {**bbody,
@@ -4397,6 +4529,24 @@ class Handler(BaseHTTPRequestHandler):
                 # IS the contract (OpenAPI note + pay-step docstring promise it).
                 if price_c > 0 and PAY_MODE != "testnet":
                     return self._json(409, {"error": "paid listings need PAY_MODE=testnet (wallet-pay rail, TRACK E7) on this hub - fiat/card rails deferred (TRACK E4/E5); checkout covers free listings here"})
+                # Fiat seam (docs/legal/fiat-seam-provider-agnostic-2026-11-21.md):
+                # provider-agnostic topup mode. The session pins deposit
+                # address (the pinned escrow contract) + EXACT amount + asset
+                # + TTL; proof comes only from the chain watcher. Fail-closed
+                # preconditions; no provider code exists or is needed.
+                _topup_mode = str(data.get("mode", "") or "").strip().lower() == "topup"
+                if _topup_mode:
+                    if price_c <= 0:
+                        return self._json(409, {"error": "topup mode requires a paid listing (free listings waive the money rail)"})
+                    if not EVM_ESCROW_PINNED:
+                        return self._json(503, {"error": "topup mode requires a pinned EVM escrow contract (HUB_EVM_ESCROW_ADDRESS unset)",
+                            "note": "fail-closed: the hub never guesses a chain address"})
+                    if not TOPUP_ASSET:
+                        return self._json(503, {"error": "topup mode not configured (HUB_TOPUP_ASSET unset)",
+                            "note": "fail-closed: the operator pins the rail asset before topup sessions exist"})
+                    _ttl = data.get("ttl", TOPUP_TTL_DEFAULT)
+                    if isinstance(_ttl, bool) or not isinstance(_ttl, int) or not (TOPUP_TTL_MIN <= _ttl <= TOPUP_TTL_MAX):
+                        return self._json(400, {"error": "ttl must be an integer in [%d, %d] seconds" % (TOPUP_TTL_MIN, TOPUP_TTL_MAX)})
                 sch = VERTICAL_SCHEMAS[_v]
                 if sch.get("tracks_capacity"):
                     left = listing["capacity"] - listing.get("registered", 0)
@@ -4420,15 +4570,40 @@ class Handler(BaseHTTPRequestHandler):
                              else ("provider-pending" if CHECKOUT_PROVIDER else "demo")),
                     "booking_id": "", "provider_ref": None,
                     "total_c": price_c}
+            _tu_face = None
+            if _topup_mode:
+                import evm_topup as _et
+                try:
+                    _tu = _et.create_topup_session(
+                        booking_terms=_pt,
+                        # EXACTLY the units the booking engine's amount wall
+                        # checks: int(round((price_c / 100.0) * 1_000_000)) - zero drift.
+                        amount_micro=int(round(price_c / 100.0 * 1_000_000)),
+                        asset=TOPUP_ASSET, ttl=_ttl, deposit_address=EVM_ESCROW_ADDRESS,
+                        expected_escrow_id=(str(data.get("expected_escrow_id", "") or "").strip().lower() or None))
+                except _et.TopupError as e:
+                    return self._json(400, {"error": str(e)})
+                sess["topup"] = _tu["tid"]
+                sess["rail"] = "fiat-topup-seam"
+                _tu_face = {"topup": {"tid": _tu["tid"], "status": _tu["status"],
+                    "deposit_address": _tu["deposit_address"],
+                    "amount": _tu["amount"], "amount_micro": _tu["amount_micro"],
+                    "asset": _tu["asset"], "expires": _tu["expires"], "ttl": _tu["ttl"],
+                    "how": "fund a HELD escrow on the pinned contract for exactly amount_micro (any wallet or on-ramp provider); the hub proves the deposit on-chain only - provider webhooks are hints"}}
             with LOCK:
+                if _tu_face:
+                    TOPUP_SESSIONS[sess["topup"]] = _tu
                 CHECKOUT_SESSIONS[sid] = sess
                 _persist_locked()
             return self._json(201, {"ok": True, "sid": sid,
                 "url": "/checkout?sid=" + sid, "rail": sess["rail"],
-                "exp": sess["exp"], **_checkout_face(sess)})
+                "exp": sess["exp"], **(_tu_face or {}), **_checkout_face(sess)})
         _mck = re.match(r"^/checkout/sessions/(chk-[0-9a-f]{32})/(pay|verify)$", path)
         if _mck:
             return self._checkout_session(_mck.group(1), _mck.group(2), data)
+        _mtu = re.match(r"^/checkout/sessions/(chk-[0-9a-f]{32})/topup/(poll|webhook)$", path)
+        if _mtu:
+            return self._topup_step(_mtu.group(1), _mtu.group(2), data)
         # ---------------- end TRACK E checkout POST routes ----------------
 
         if path == "/accounts/signup":
