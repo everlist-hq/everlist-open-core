@@ -306,8 +306,8 @@ check("ticket page: chip opens a prefilled calendar (no download)",
       and "Add to calendar" in _gc_page and "Add to Google" not in _gc_page)
 check("ticket page: chip carries the webcal hook for the native default app",
       'data-webcal="/l/l-ex1.ics"' in _gc_page)
-check("ticket page: raw .ics stays as small link (Apple/Outlook path)",
-      'class="icslink"' in _gc_page and "/l/l-ex1.ics" in _gc_page)
+check("ticket page: no visible .ics link (owner 2026-11-22 — webcal hook on the chip is the Apple/Outlook path)",
+      'class="icslink"' not in _gc_page)
 _gc_used = _pdl.ticket_html(dict(_gc_info, redeemed=True, redeemed_ts="2026-11-01 09:41 UTC"),
                             "PinTokenPinTokenPinTok1", "https://everlist.network",
                             l={"date": "2026-12-05"}).decode("utf-8")
