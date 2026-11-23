@@ -181,7 +181,7 @@ def main():
                  and "search is what i do best" not in low
             check(tag, ok, f"results={n} reply={r[:80]!r}")
         elif expect == "signup":
-            ok = "account created" in low and "acct-" in low
+            ok = "account created" in low
             check(tag, ok, r[:80])
         elif expect == "booking":
             ok = bool(re.search(r"book it for you right here|is free|paid listing|hold", low)) \

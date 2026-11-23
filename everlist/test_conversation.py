@@ -146,7 +146,7 @@ def main() -> None:
     code = last_code()
     check("C1.6: code exists", bool(code), "no code in hub log")
     r = say_ok(c, code or "000000", "C1.6 code confirm")
-    check("C1.6: email verified + human check", ("Email verified" in r), r)
+    check("C1.6: email verified (persona line)", ("you're verified" in r), r)
 
     print("== C2: refine chain ==", flush=True)
     c = CC()

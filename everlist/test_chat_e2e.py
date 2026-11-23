@@ -318,7 +318,7 @@ async def main():
     r_edit = RESULTS["edit"] or ""
 
     chk("B6 inline signup shows seed once + code sent (email required)",
-        bool(RESULTS["seed"]) and "Code sent" in r_signup, r_signup[:80])
+        bool(RESULTS["seed"]) and "Sent!" in r_signup, r_signup[:80])
     chk("B6 signup auto-creates the account", "Account created" in r_signup)
     p_sign = PROBES.get("after-signup", {})
     chk("B6 exactly ONE signup reached the hub (one-shot works)", p_sign.get("n_acc") == 2,
@@ -334,7 +334,7 @@ async def main():
     r_arch = RESULTS["archive"] or ""
     r_unarch = RESULTS["unarchive"] or ""
     chk("C1 whoami shows account + verification provenance + payout guidance",
-        RESULTS["account_id"] in r_who and "one-time human check pending" in r_who
+        RESULTS["account_id"] in r_who and "email not confirmed yet" in r_who
         and "set-payout" in r_who, r_who[:100])  # M14: provenance wording
     chk("C1 archive via chat (account-owned, no code)",
         "archived" in r_arch and "hidden from search" in r_arch, r_arch[:80])

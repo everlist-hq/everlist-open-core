@@ -212,9 +212,11 @@ check("paid deal unclaimable without claim (404, no payment oracle)", st == 404,
 sess_sender = "p2-chat-user"
 r_signup = chatlib.handle_text(HUB, "signup p2chat@example.com", sender=sess_sender)
 check("chat signup works (session for booking)", "Account created" in r_signup, r_signup[:120])
-aid_m = re.search(r"acct-[0-9a-z]+", r_signup)
-check("signup reply exposes account id", bool(aid_m), r_signup[:120])
-st_v, vres = post(HUB, "/accounts/vouch", {"account_id": aid_m.group(0) if aid_m else ""},
+# Law 5 (2026-11-23): the signup reply no longer carries the acct id;
+# the session is the source of truth for the vouch call.
+aid_m = chatlib._SESSIONS.get(sess_sender, {}).get("account_id")
+check("signup created a session with account id", bool(aid_m), r_signup[:120])
+st_v, vres = post(HUB, "/accounts/vouch", {"account_id": aid_m or ""},
                   admin="dev-admin-key-change-me")
 check("operator vouch OK (pilot human proof)", st_v == 200 and vres.get("human_verified"), f"{st_v} {vres}")
 r_deal = chatlib.handle_text(HUB, "deal Secondhand lamp | 0 | 2026-10-02 | Linz | secondhand", sender=sess_sender)

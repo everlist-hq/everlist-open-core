@@ -135,7 +135,7 @@ try:
     # account-based poll: signup via chat, book with account token, poll via session
     acct_sender = "agent1qf h10-acct".replace(" ", "")
     r1 = chatlib.handle_text(BASE, "signup h10acct@example.com", sender=acct_sender)
-    check("chat signup for account poll", "acct-" in r1, r1[:100])
+    check("chat signup for account poll", "Account created!" in r1, r1[:100])
     atok = chatlib._SESSIONS[acct_sender]["tokens"]["book"]
     c, abk = req("POST", "/book", {"listing_id": LID, "attendee": "Acct Buyer", "human_verified": True},
                  {"X-Hub-Token": atok})

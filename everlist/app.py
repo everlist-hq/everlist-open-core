@@ -5150,7 +5150,7 @@ class Handler(BaseHTTPRequestHandler):
                 _persist_locked()
             return self._json(200, {"ok": True, "account_id": aid, "email": email, "email_verified": True,
                 "human_verified": True, "verified_by": "email-code",
-                "note": "recovery enabled: POST /accounts/email/recover {email} if you ever lose the account code; one-time human check complete (Tier-1 email proof)"})
+                "note": "recovery enabled: POST /accounts/email/recover {email} if you ever lose the account code; email verification complete (Tier-1 email proof)"})
         if path == "/accounts/email/recover":
             # request: ALWAYS answer the same way (no account enumeration)
             email = str(data.get("email", "")).strip().lower()

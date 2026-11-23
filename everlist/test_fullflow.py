@@ -193,7 +193,10 @@ def main():
         sanctioned pilot-era human check and burns no email quota."""
         d = client.say("signup " + email)
         r1 = d.get("reply") or ""
-        m = re.search(r"acct-[0-9a-f]+", r1)
+        # Law 5 (2026-11-23): the signup reply no longer carries the acct id;
+        # whoami is the sanctioned test surface for it.
+        r_who = (client.say("whoami") or {}).get("reply") or ""
+        m = re.search(r"acct-[0-9a-f]+", r_who)
         if m:
             hub_call("POST", "/accounts/vouch", {"account_id": m.group(0)},
                      {"X-Admin-Key": "ff-admin"})
@@ -276,11 +279,11 @@ def main():
     d = c.say("signup cara@example.com")
     rc = d.get("reply") or ""
     check("C2 inline signup auto-resumes paid flow (Tap Pay)",
-          "Account created" in rc and "Code sent" in rc and "Tap Pay" in rc
+          "Account created" in rc and "Sent!" in rc and "Tap Pay" in rc
           and is_pay_gate(d)
           and (d.get("payment_request") or {}).get("listing_id") == L_VINYL, rc[-140:])
     d = c.say(last_email_code())
-    check("C2c code paste completes the human check", "Email verified" in (d.get("reply") or ""),
+    check("C2c code paste verifies (persona verified line)", "you're verified" in (d.get("reply") or ""),
           (d.get("reply") or "")[:90])
     st, terms = hub_call("GET", f"/payterms/{L_VINYL}")
     payer = Account.create()
@@ -369,8 +372,8 @@ def main():
     check("E7 notify off confirmed", "OFF" in (d.get("reply") or ""), (d.get("reply") or "")[:90])
     d = e.say("email-bind egon2@example.com")
     r = d.get("reply") or ""
-    check("E8 email-bind sends code", "Code sent to" in r
-          and "Paste the 6-digit code here" in r, r[:110])
+    check("E8 email-bind sends code", "Sent!" in r
+          and "paste the 6-digit code below" in r, r[:110])
     d = e.say("email-code 000000")
     check("E9 wrong email-code honest + recovery path", "didn't take" in (d.get("reply") or "").lower()
           and "paste your email again" in (d.get("reply") or "").lower(),

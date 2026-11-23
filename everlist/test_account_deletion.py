@@ -183,7 +183,7 @@ try:
     import chatlib
     sender = "h7-chat-sender"
     r1 = chatlib.handle_text(BASE, "signup h7chat@example.com", sender=sender)
-    check("chat signup creates session", "acct-" in r1, r1[:120])
+    check("chat signup creates session", "Account created!" in r1, r1[:120])
     s = chatlib._SESSIONS[sender]
     chat_aid = s["account_id"]
     r2 = chatlib.handle_text(BASE, "delete-account", sender=sender)

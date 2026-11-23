@@ -148,7 +148,7 @@ def _vouch_ping(sender: str, title: str) -> None:
         msg.set_content(
             f"User '{sender[:60]}' hit the vouch gate while booking "
             f"'{title[:80]}' at {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}.\n\n"
-            "One-time human check (pilot). Vouch via: POST /accounts/vouch\n"
+            "Email verification (pilot). Vouch via: POST /accounts/vouch\n"
             "(admin token) - see docs/ops/runbook.md.")
         port = int(os.environ.get("SMTP_PORT", "587"))
         with smtplib.SMTP(host, port, timeout=15) as s:
@@ -1641,7 +1641,7 @@ def _set_session(sender: str, res: dict) -> None:
 def _welcome(res: dict) -> str:
     v = ("\n✅ You are verified as human — bookings need no extra credential."
          if res.get("human_verified") else
-         "\n⏳ One-time human check pending — just paste your email here (or 'email-bind <email>') and enter the code; bookings unlock right after.")
+         "\n⏳ Confirm your email to book — paste it here and I'll send a code.")
     return (f"✅ Welcome back! This chat now acts as account {res.get('account_id')} (24h). "
             f"Your listings: cap {_ACCOUNT_CAP}, no per-listing codes needed.{v}")
 
@@ -1653,15 +1653,14 @@ def _signup(hub_url: str, sender: str, email: str = "") -> str:
     while logged out — binds recovery in the SAME turn: paste address,
     get key + code, one step.
     Owner 2026-10-18: email is REQUIRED at signup — the address is the
-    recovery backup AND its code is the one-time human check. Bare
+    recovery backup; its code verifies the email. Bare
     'signup' asks for it in one short line; the paste does the rest."""
     if not email or not _EMAIL_FULL_RX.match(email.strip()):
         _s0 = _session(sender)
         _head = (f"You're already logged in ({_s0.get('account_id')}) — paste an email "
                  "only if you want a separate account. ") if _s0 else ""
-        return (_head + "Happy to set you up! 🌱 Just paste your email and I'll create your "
-                "account — the code I send there is your backup AND your one-time "
-                "human check, all automatic. (Or: signup you@example.com)")
+        return (_head + "🌱 Happy to help — paste your email and you're in.\n"
+                "**You'll get a 6-digit code to confirm it's you.**")
     pow_ = _pow_solve(hub_url, "signup")
     if pow_ is None:
         return "Sorry — the EverList hub is unreachable right now. Try again shortly."
@@ -1693,10 +1692,10 @@ def _signup(hub_url: str, sender: str, email: str = "") -> str:
     _email_note = ""
     if email and _EMAIL_FULL_RX.match(email.strip()):
         _b = _email_bind(hub_url, sender, email.strip())
-        if _b.startswith("✉️ Code sent") and "delivery mode: off" in _b:
+        if _b.startswith("✉️ Sent!") and "delivery mode: off" in _b:
             _email_note = (f"✉️ {email.strip()} noted — but this hub has email switched "
                            f"off, so recovery isn't active yet. Retry 'email-bind <email>' once it is.")
-        elif _b.startswith("✉️ Code sent"):
+        elif _b.startswith("✉️ Sent!"):
             _email_note = _b  # bind reply is already the short paste-the-code line
         else:
             _reason = _b.split(chr(10))[0]
@@ -1710,7 +1709,7 @@ def _signup(hub_url: str, sender: str, email: str = "") -> str:
     # owner 2026-10-18: email REQUIRED at signup -> recovery is attached from
     # minute one, so the 'lost seed = account gone' lecture is gone; reply is
     # three short lines and lets the Reveal button speak for itself.
-    _seed_msg = (f"✅ Account created ({aid})\n"
+    _seed_msg = (f"✅ Account created!\n"
             f"[[secret:seed:{_secret_put(sender, 'seed', seed)}]]\n"
             + _step2
             + (_email_note + "\n" if _email_note else ""))
@@ -1776,11 +1775,13 @@ def _email_bind(hub_url: str, sender: str, email: str) -> str:
     s["pending_email"] = res.get("email")  # remember for email-code confirmation
     mode = res.get("delivery", "")
     if mode == "logged":
-        return (f"✉️ Code sent to {res.get('email')} (dev mode: in the hub log). "
-                "Paste the 6-digit code here. Newest email wins — an older code dies once a new one goes out.")
+        _set_ui_moment(sender, "code", hint="Paste the 6-digit code…")
+        return (f"✉️ Sent! (dev mode: the code is in the hub log) "
+                f"**Check {res.get('email')} — paste the 6-digit code below.** I'll take it from there.")
     if mode == "sent":
-        return (f"✉️ Code sent to {res.get('email')} — check your inbox. Paste the 6-digit code here. "
-                "Newest email wins — an older code dies once a new one goes out.")
+        _set_ui_moment(sender, "code", hint="Paste the 6-digit code…")
+        return (f"✉️ Sent! **Check {res.get('email')} — paste the 6-digit code below.** "
+                "I'll take it from there.")
     return (f"✉️ {res.get('email')} noted — but this hub has email switched off, "
             "so no code could go out. Retry once mail is on.")
 
@@ -1805,12 +1806,14 @@ def _email_code(hub_url: str, sender: str, code: str) -> str:
                 "code. 📬")
     if res.get("account_id") != s.get("account_id"):
         return "That code verified a different chat's pending email. Do the bind from this chat."
-    # owner GO 2026-10-03: the confirmed code IS the one-time human check
-    # (Tier-1 email proof) - refresh the session so bookings pass the gate.
+    # owner GO 2026-10-03: the confirmed code verifies the email (booking
+    # gate) - refresh the session so bookings pass the gate.
     s["verified"] = bool(res.get("human_verified"))
     s["verified_by"] = res.get("verified_by")
     s["ts"] = time.time()
-    _base = "✅ Email verified — recovery is on, and your one-time human check is done."
+    _base = "🎉 Nice — you're verified! **What are you looking for?**"
+    _set_ui_moment(sender, "verified", compact=True,
+                   hint="What are you looking for? Try 'yoga Saturday'")
     _pb = _pending_book_pop(sender)
     if _pb:
         _cmd = "book " + _pb["lid"]
@@ -1856,10 +1859,12 @@ def _recover_confirm(hub_url: str, email: str, code: str) -> str:
     if code2 != 200:
         return f"{res.get('error', 'Invalid or expired recovery code. Request a new one with recover <email>.')}"
     if res.get("kind") == "keypair":
-        return (f"Recovered account {res.get('account_id')}!\n\n"
+        _set_ui_moment(sender, "recovered", compact=True)
+        return (f"🎉 Back in! Account recovered.\n\n"
                 f"\U0001f511 Your NEW account SEED (shown ONCE): [[secret:seed:{_secret_put(sender, 'seed', seed)}]]\n"
-                "Store it - and 'login-seed <seed>' to continue here.")
-    return (f"Recovered account {res.get('account_id')}!\n\n"
+                "Save it somewhere safe — 'login-seed <seed>' continues here.")
+    _set_ui_moment(sender, "recovered", compact=True)
+    return (f"🎉 Back in! Account recovered.\n\n"
             f"Your NEW account code (shown ONCE): {res.get('account_code')}\n"
             "Store it - and 'login <code>' to continue here.")
 
@@ -1878,7 +1883,7 @@ def _whoami(hub_url: str, sender: str) -> str:
              "midnight-zk-revoked": "⚠️ your Midnight credential was REVOKED — verification lost",
              "admin-vouch": "✅ verified: operator vouch (pilot)",
              "email-code": "✅ verified: email code (Tier-1)"}.get(
-        vby, "⏳ one-time human check pending — paste your email here (or 'email-bind <email>')")
+        vby, "⏳ email not confirmed yet — paste it here to unlock bookings")
     return (f"Logged in as {s['account_id']} · {vline} · "
             f"listing cap {_ACCOUNT_CAP} · {pline}. 'logout' to end the session here.")
 
@@ -2447,15 +2452,13 @@ def _create_listing(hub_url: str, sender: str, text: str) -> str:
     _tip = ("\n💡 I tagged it (%s) so people actually find it — fine-tune any time "
             "with 'edit %s tags: a, b'." % (", ".join(_added_tags[:5]) or "your words", res.get("id"))) if _added_tags else ""
     if sess:
+        _set_ui_moment(sender, "listed", compact=True, hint="Share it or make another ✨")
         return (f"✅ Listed! '{res.get('title', title)}' is live (id: {res.get('id')}). "
-                f"Anyone can find it with 'search'. "
-                f"({_list_counts[sender]}/{_ACCOUNT_CAP} listings used)\n"
-                f"Owned by your account — edit/delete anytime, no code needed: "
-                f"'edit {res.get('id')} price: 5' or 'delete {res.get('id')}'" + _tip)
+                f"Anyone can find it with 'search'.\n"
+                f"**Share it, or let's set up the next one?**" + _tip)
     code = res.get("manage_code", "")
     return (f"✅ Listed! '{res.get('title', title)}' is live (id: {res.get('id')}). "
-            f"Anyone can find it with 'search'. "
-            f"({_list_counts[sender]}/{_LIST_CAP} listings used)" + _tip + "\n\n"
+            f"Anyone can find it with 'search'." + _tip + "\n\n"
             f"\U0001f511 Your manage code (shown ONCE \u2014 store it!): [[secret:manage:{_secret_put(sender, 'manage', code)}]]\n"
             f"It owns the listing: 'edit {res.get('id')} <code> ...' or 'delete {res.get('id')} <code>'. "
             f"Tip: 'signup' gives you an account (cap 25, no codes).")
@@ -4273,6 +4276,29 @@ def last_results_kind(sender: str) -> str:
     return "suggestions" if (_LAST_SEARCH.get(sender) or {}).get("sug_kind") else ""
 
 
+_UI_MOMENTS: dict = {}  # one-shot ui hints per sender (alive spec 2026-11-23)
+
+
+def _set_ui_moment(sender: str, moment: str, compact: bool = False,
+                   hint: str = "", chips=None) -> None:
+    """Alive chat (spec 2026-11-23): queue a one-shot ui hint for the webchat
+    face at milestone completions only. Consumed by last_ui_moment()."""
+    if len(_UI_MOMENTS) > 500:
+        for _k in list(_UI_MOMENTS)[:len(_UI_MOMENTS) - 500]:
+            _UI_MOMENTS.pop(_k, None)
+    _m = {"moment": moment, "compact": bool(compact)}
+    if hint:
+        _m["hint"] = hint
+    if chips:
+        _m["chips"] = list(chips)[:3]
+    _UI_MOMENTS[sender] = _m
+
+
+def last_ui_moment(sender: str) -> dict:
+    """Pop the pending ui moment for a sender (one-shot; {} when none)."""
+    return _UI_MOMENTS.pop(sender, None) or {}
+
+
 def handle_text(hub_url: str, text: str, sender: str = "") -> str:
     """Public entry: delegates to _handle_text_core and logs the top-level
     turn (owner call 2026-09-18: keep all chat messages to improve the chat).
@@ -4291,6 +4317,8 @@ def handle_text(hub_url: str, text: str, sender: str = "") -> str:
         chatlog.depth_dec()
     if _d0 == 0:
         chatlog.log_turn(sender, text, reply, (time.time() - _t0) * 1000)
+    if not sender.startswith("web-"):
+        reply = reply.replace("**", "")  # bold is a webchat-face affordance
     return reply
 
 
@@ -4788,9 +4816,9 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
                 return (f"Yes - your spot for '{_pt}' is saved. Just tell me the name "
                         "to book it under.")
             if _pbq.get("stage") == "need_vouch":
-                return (f"Your spot for '{_pt}' is saved. One thing first: the one-time "
-                        "human check — just paste your email here (or 'email-bind <email>') "
-                        "and enter the 6-digit code. Then say 'book it' and I'll finish it.")
+                return (f"Your spot for '{_pt}' is saved! One quick thing: "
+                        "**paste your email** and I'll send a 6-digit code — "
+                        "then say 'book it' and I'll finish it.")
         if _pbq.get("stage") == "need_account":
             # owner probe C2/C3: a name offered early ('book it under Maria
             # please', or a bare 'Tom') is REMEMBERED for the booking - the
@@ -5552,9 +5580,8 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
             # never re-ask a name already provided
             _pending_book_put(sender, lid, str(target.get("title") or ""), "need_account",
                               who=who or "")
-            return (f"'{target.get('title')}' is FREE — I can book it right here.\n"
-                    "Just paste your email and I'll set up your account (the code I send "
-                    "is your backup + one-time human check), then I'll hold your spot.")
+            return (f"'{target.get('title')}' is FREE — happy to book it right here!\n"
+                    "**Paste your email** and I'll set you up and hold your spot.")
         if not who:
             _pending_book_put(sender, lid, str(target.get("title") or ""), "need_name")
             return (f"'{target.get('title')}' is FREE — lovely choice. Who should the "
@@ -5592,6 +5619,7 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
                 _pub = os.environ.get("EVERLIST_PUBLIC_URL", "https://everlist.network").rstrip("/")
                 _tk_line = ("\n\n🎟 Your ticket (show it at the door): [[secret:ticket:"
                             + _secret_put(sender, "ticket", _pub + "/t/" + _tt) + "]]\n")
+            _set_ui_moment(sender, "booked", compact=True, hint="Anything else I can book?…")
             return (f"✅ Booked! '{target.get('title')}' — booking {res.get('id')}.\n"
                     "\n"
                     "💳 Money: " + ("your payment is locked in safely — the organizer "
@@ -5611,6 +5639,7 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
                     # verification 2026-10-01: booking replies must carry the
                     # [[focus:]] marker so the UI chain (✔ chip, share chip,
                     # 🎟 pill) fires — same marker brain_show uses.
+                    + "\n\nAnything else, or are we done making plans?"
                     + "\n[[focus:" + str(lid) + "]]"
                     )
         err = res.get("error", "unknown error")
@@ -5622,8 +5651,8 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
                 # email-required signup: the code was ALREADY sent — just ask for it
                 return (f"Almost there — paste the 6-digit code we sent to {_vs.get('pending_email')} "
                         f"and say 'book it'. Your spot for '{target.get('title')}' stays saved.")
-            return ("Almost there — paste your email and I'll send a 6-digit code; that's the "
-                    f"one-time human check. Your spot for '{target.get('title')}' stays saved.")
+            return (f"Almost there — **paste your email** and I'll send a 6-digit code. "
+                    f"Your spot for '{target.get('title')}' stays saved!")
         return f"Booking rejected: {err}"
 
     # --- listing creation: chat-first, deterministic (never 'go to dashboard')

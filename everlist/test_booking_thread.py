@@ -228,8 +228,8 @@ def main():
           "Account created" in r6c and "name" in r6c.lower(), r6c[-160:])
     d6d = c6.say("Anna")
     r6d = d6d.get("reply") or ""
-    check("'Anna' rides through to the human check (code already sent)",
-          "code" in r6d.lower() or "human check" in r6d.lower(), r6d[:110])
+    check("'Anna' rides through to the email-code ask (code already sent)",
+          "code" in r6d.lower(), r6d[:110])
     import re as _re
     _m = _re.findall(r"verification code: ([A-Za-z0-9]{6})",
                      open(os.path.join(tmp, "hub.log")).read())

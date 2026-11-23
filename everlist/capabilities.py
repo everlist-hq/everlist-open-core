@@ -70,7 +70,7 @@ CAN = [
      ("account", "signup", "register", "login", "logout", "password"),
      "Accounts live in the chat: 'signup' creates one (no email forms), "
      "'login <code>' returns to it on any device, 'logout' ends the session. "
-     "First bookings get a one-time human check by the operator - just ask."),
+     "First bookings verify your email by code - just paste your address."),
     ("escrow",
      ("escrow", "protected", "safe", "scam", "trust"),
      "Protected payment is the point of EverList: your money sits in escrow "
