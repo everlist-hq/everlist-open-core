@@ -34,6 +34,8 @@ check("verified milestone uses the persona line", "you're verified!" in chat)
 check("verified carries the proactive hand-back", "What are you looking for?" in chat)
 check("booked carries the warm hand-back", "or are we done making plans?" in chat)
 check("signup prompt is short + warm", "paste your email and you're in" in chat)
+check("wizard has no machine step counter", "[{done + 1}/" not in chat)
+check("wizard has no syntax parenthetical", "(example:" not in chat and "or 'skip', 'cancel'" not in chat)
 
 # alive channel wired end-to-end
 check("chatlib emits ui moments", "_set_ui_moment(sender" in chat and "def last_ui_moment" in chat)

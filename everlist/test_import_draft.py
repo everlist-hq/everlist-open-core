@@ -175,9 +175,9 @@ r1 = chatlib.handle_text(HUB, f"import {FX}/jsonld", sender=S)
 check("J import reply previews draft", "ImportLadder Ceramics Evening" in r1 and
       "Nothing is published" in r1, r1[:160])
 check("J needs-confirm warning shown", "Double-check" in r1)
-check("J wizard seeded (category asked)", "[6/7]" in r1, r1[-200:])
+check("J wizard seeded (category asked)", "type of thing" in r1.lower(), r1[-200:])
 r2 = chatlib.handle_text(HUB, "workshop", sender=S)   # category
-check("J2 category accepted, capacity asked", "[7/7]" in r2, r2[:200])
+check("J2 category accepted, capacity asked", "how many people fit" in r2.lower(), r2[:200])
 r3 = chatlib.handle_text(HUB, "12", sender=S)         # capacity -> preview
 check("J3 all filled -> confirm preview", "confirm" in r3.lower(), r3[:200])
 r4 = chatlib.handle_text(HUB, "confirm", sender=S)
@@ -191,7 +191,7 @@ check("J5 listing PUBLISHED via seeded wizard", any("ImportLadder Ceramics Eveni
 S2 = "import-breakout"
 chatlib.handle_text(HUB, "list", sender=S2)
 r = chatlib.handle_text(HUB, f"import {FX}/meta", sender=S2)
-check("K mid-wizard import breaks out + reseeds", "ImportLadder Paint Friday" in r and "[3/7]" in r, r[:200])
+check("K mid-wizard import breaks out + reseeds", "ImportLadder Paint Friday" in r and "cost" in r.lower(), r[:200])
 
 # ---- help row discoverability ----
 r = chatlib.handle_text(HUB, "help", sender="import-help-check")

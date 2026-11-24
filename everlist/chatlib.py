@@ -953,8 +953,9 @@ def _intake_next_question(fields: dict) -> str:
     for i, (key, what, example) in enumerate(_INTAKE_STEPS):
         if not fields.get(key) and key not in skipped:
             done = sum(1 for k, _, _ in _INTAKE_STEPS if fields.get(k) or k in skipped)
-            return (f"[{done + 1}/{len(_INTAKE_STEPS)}] {what}?\n"
-                    f"(example: {example} — or 'skip', 'cancel')")
+            # first-char-only capitalization: keeps EUR, YYYY-MM-DD etc. intact
+            return (f"**{what[:1].upper()}{what[1:]}?**\n"
+                    f"e.g. {example}")
     return ""
 
 
@@ -1085,7 +1086,8 @@ def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
             q = _intake_next_question(d)
             return ("Picking up where we left off — " + q) if q else _intake_preview(d)
         _intake_put(sender, {})
-        return ("\u2728 Let's list it. I'll ask a few things — answer each in one line.\n"
+        return ("\u2728 Let's list it! A few quick questions — one line each.\n"
+                "You can say 'skip' on any of them, 'cancel' to stop.\n\n"
                 + _intake_next_question({}))
 
     if not s:
@@ -1262,7 +1264,7 @@ def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
                             + nl2 + _intake_next_question(fields))
                 return _intake_clarify(hub_url, key, fields)
             if key == "price" and det_price is None and not re.match(r"^[0-9]+([.,][0-9]+)?$", v.strip()):
-                return "Price must be a number — try again (example: 15, or 0 for free)."
+                return "Price needs to be a number — e.g. 15, or 0 for free."
             if key == "date":
                 _iso = _resolve_relative_date(v)
                 if _iso:
@@ -1272,18 +1274,17 @@ def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
                 try:
                     _yd = _dtm2.date(*map(int, v.split("-")))
                 except ValueError:
-                    return "Dates look like 2026-10-03 — and it must be a real date (or 'any')."
+                    return "That's not a real date — try one like 2026-10-03, or 'any'."
                 if _yd < _dtm2.date.today():
-                    return ("That date is in the past -- pick today or later "
-                            "('any' works if it has no fixed date).")
+                    return ("That date is already past — pick today or later, "
+                            "or 'any' if it has no fixed date.")
             if key == "date" and not (v.lower() in ("any", "tbd", "flexible")
                                       or re.match(r"^\d{4}-\d{2}-\d{2}", v.lower())):
-                return "Dates look like 2026-10-03 — or say 'any' if it has no fixed date."
+                return "Dates look like 2026-10-03 — or just say 'any'."
             if key == "capacity" and v.strip() == "0":
-                return ("Capacity 0 wouldn't leave room for anyone :) -- how "
-                        "many people fit? (or 'skip' if unsure)")
+                return "Capacity 0 wouldn't leave room for anyone :) — how many people fit?"
             if key == "capacity" and not re.match(r"^[0-9]{1,4}$", v.strip()):
-                return "Capacity must be a whole number — try again (example: 50)."
+                return "Capacity needs to be a whole number — e.g. 50."
             if key == "category":
                 cats = _valid_categories(hub_url) or _EVENT_CATS_FALLBACK
                 vl = v.lower()
@@ -1472,8 +1473,8 @@ def _intake_create(hub_url: str, sender: str, fields: dict) -> str:
         return out
     # F3 (2026-09-20): reject/unreachable keeps the intake alive — the seven
     # answers are not thrown away; the user fixes and re-confirms.
-    return (out + "\n\nYour answers are saved — fix what went wrong "
-            "('category: concert', 'price: 10', ...) and 'confirm' again, or 'cancel'.")
+    return (out + "\n\nYour answers are saved. Tell me what to change — "
+            "e.g. 'price: 10' — then say 'confirm' again.")
 
 
 def _intake_edit_field(sender: str, text: str) -> str | None:
@@ -1874,7 +1875,7 @@ def _whoami(hub_url: str, sender: str) -> str:
     s = _session(sender)
     if not s:
         return ("You're chatting anonymously (per-listing codes, cap 3). "
-                "Paste your email and I'll set up your account — or 'signup you@example.com'.")
+                "**Paste your email** and I'll set up your account.")
     payout = s.get("payout_pk")
     pline = ("payout key set ✅" if payout else
              "no payout key yet ('set-payout <64-hex coin PUBLIC key>' — your payouts are sent there)")
