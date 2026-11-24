@@ -6,6 +6,8 @@ wired end-to-end, composer states cover the code flow."""
 import pathlib
 import sys
 
+import chatlib
+
 HUB = pathlib.Path(__file__).resolve().parent
 FAILS = []
 
@@ -60,6 +62,19 @@ check("send clears the one-turn override", "uiover" in appjs)
 
 # non-web faces never see bold markers
 check("bold stripped for non-web faces", 'reply.replace("**", "")' in chat)
+
+# dual register (owner call 2026-11-24): agents keep the technical voice,
+# humans never see machine furniture.
+check("register seam wired", "_human_register(reply)" in chat)
+check("agent keeps usage syntax", "Usage: rate <booking_id>" in chatlib.handle_text(str(HUB), "rate", "laws-agent-x"))
+_r = chatlib.handle_text(str(HUB), "rate", "web-laws-x")
+check("human loses usage syntax", "Usage:" not in _r and "Tell me which booking to rate" in _r, _r[:90])
+_r = chatlib.handle_text(str(HUB), "login", "web-laws-x")
+check("human loses acct-id syntax", "acct-" not in _r and "signup email" in _r, _r[:90])
+_h = chatlib._human_register("Usage: set-payout <64-hex coin PUBLIC key>\n\u26a0\ufe0f PUBLIC key only \u2014 never send a secret key or seed; the hub stores public keys and never needs secrets.")
+check("human payout key line", "PUBLIC key" in _h and "Usage:" not in _h, _h[:90])
+_h = chatlib._human_register("Usage: notify off | notify on\nNotifications = booking created / confirmed / refunded mails (verified email only).")
+check("human notify line", "notifications on" in _h and "Usage:" not in _h, _h[:90])
 
 print()
 if FAILS:

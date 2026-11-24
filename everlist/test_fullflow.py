@@ -349,7 +349,8 @@ def main():
     check("E1 anon whoami", "chatting anonymously" in (d.get("reply") or ""),
           (d.get("reply") or "")[:90])
     d = e.say("set-payout deadbeef")
-    check("E2 set-payout needs login", "Login first" in (d.get("reply") or ""),
+    # web journey -> human register (owner call 2026-11-24)
+    check("E2 set-payout needs login", "log in first" in (d.get("reply") or "").lower(),
           (d.get("reply") or "")[:90])
     signup_verified(e, "egon@example.com")
     d = e.say("whoami")
@@ -357,7 +358,9 @@ def main():
     check("E3 whoami logged-in + verified", "Logged in as acct-" in r
           and "verified" in r.lower(), r[:120])
     d = e.say("set-payout deadbeef")
-    check("E4 set-payout rejects non-64-hex", "Usage: set-payout" in (d.get("reply") or ""),
+    # web journey -> human register (owner call 2026-11-24): no 'Usage:' syntax
+    check("E4 set-payout rejects non-64-hex",
+          "PUBLIC key" in (d.get("reply") or "") and "Usage:" not in (d.get("reply") or ""),
           (d.get("reply") or "")[:90])
     pk = Account.create().address
     pk_hex = "0x" + pk[2:] if pk.startswith("0x") else pk

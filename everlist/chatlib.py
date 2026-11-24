@@ -4300,6 +4300,71 @@ def last_ui_moment(sender: str) -> dict:
     return _UI_MOMENTS.pop(sender, None) or {}
 
 
+_HUMAN_EXACT = {
+    # owner call 2026-11-24 (spec-persona SS Dual register): agents keep the
+    # technical voice; humans get plain words. Keys are RENDERED strings
+    # (verified by probe), so adjacent source literals are irrelevant.
+    "Usage: login acct-xxxxxxxx  (your account code) — or login-seed <seed> for keypair accounts":
+        "Paste the account code from your signup email — or your backup seed, if you saved it.",
+    "Usage: login-seed <64-hex seed from signup>":
+        "Paste your signup seed — the long code that was shown once when you signed up.",
+    "Login first ('login <code>' / 'login-seed <seed>'), then verify-midnight.":
+        "Log in first — then I can check your Midnight credential.",
+    "Login first ('login <code>' / 'login-seed <seed>'), then set-payout.":
+        "Log in first — then I can set up your payout.",
+    "Login first ('login <code>' / 'login-seed <seed>'), then change notification settings.":
+        "Log in first — then I can change your notification settings.",
+    "Login first ('login <code>' / 'login-seed <seed>'), then set your email language.":
+        "Log in first — then I can set your email language.",
+    "Login first (login <code> or login-seed <seed>) - logout-all revokes every login of your account everywhere.":
+        "Log in first — then logout-all revokes every login of your account, everywhere.",
+    "Login first (login <code> or login-seed <seed>) - delete-account erases YOUR logged-in account and archives its listings.":
+        "Log in first — then delete-account erases your account and archives its listings.",
+    "Usage: rate <booking_id> <1-5> — e.g. 'rate bk-abc123 5' (possible after the organizer confirms, or on free bookings)":
+        "Tell me which booking to rate and give it a score from 1 to 5 — works once the organizer confirmed it.",
+    "Usage: notify off | notify on\n"
+    "Notifications = booking created / confirmed / refunded mails (verified email only).":
+        "Say 'notifications on' or 'notifications off'.\nYou'll get booking mails — created, confirmed, refunded.",
+    "Usage: lang de | lang en\n"
+    "Sets the language of your account emails (bookings, digest, codes).":
+        "Say 'german' or 'english'.\nThat sets the language of your account emails.",
+    "\nTip: tags help people find it — e.g. 'tags: outdoors, jazz' (or skip).":
+        "\nTip: tags help people find it — say 'skip' if you don't care.",
+}
+
+# conditional / multi-line technical blocks (web faces only), regex-backed
+_HUMAN_RES = [
+    (re.compile(r"Usage: verify-midnight <credential_id>\n"
+                r"The credential id comes from your wallet's Midnight personhood registration \(M15 walkthrough\)."),
+     "Paste the credential id from your Midnight wallet registration."),
+    (re.compile(r"Usage: set-payout <64-hex coin PUBLIC key>\n"
+                r"\u26a0\ufe0f PUBLIC key only — never send a secret key or seed; the hub stores public keys and never needs secrets."),
+     "Paste your coin PUBLIC key — the 64-character one.\n"
+     "Never send a secret key or seed; only public keys are ever stored."),
+    (re.compile(r"Usage: (edit|delete) <listing_id>( <manage_code>)?( field: value \[\.\.\.\]( e\.g\. price: 5, capacity: 30))?"),
+     None),  # handled in code below
+]
+
+
+def _human_register(reply: str) -> str:
+    """Human-register pass for web faces (owner call 2026-11-24, spec-persona
+    SS Dual register): exact-line rewrites remove machine furniture — 'Usage:'
+    syntax, angle placeholders, key formats. Agents (non-web faces) keep the
+    full technical copy untouched."""
+    for tech, human in _HUMAN_EXACT.items():
+        if tech in reply:
+            reply = reply.replace(tech, human)
+    for rx, human in _HUMAN_RES[:2]:
+        reply = rx.sub(human, reply)
+    # edit/delete usage (conditional f-string):
+    reply = re.sub(
+        r"Usage: (edit|delete) <listing_id>( <manage_code>)?( field: value \[\.\.\.\]( e\.g\. price: 5, capacity: 30))?",
+        lambda m: ("Tell me which listing to %s and what to change." % m.group(1))
+        if m.group(1) == "edit" else "Tell me which listing to delete.",
+        reply)
+    return reply
+
+
 def handle_text(hub_url: str, text: str, sender: str = "") -> str:
     """Public entry: delegates to _handle_text_core and logs the top-level
     turn (owner call 2026-09-18: keep all chat messages to improve the chat).
@@ -4320,6 +4385,8 @@ def handle_text(hub_url: str, text: str, sender: str = "") -> str:
         chatlog.log_turn(sender, text, reply, (time.time() - _t0) * 1000)
     if not sender.startswith("web-"):
         reply = reply.replace("**", "")  # bold is a webchat-face affordance
+    else:
+        reply = _human_register(reply)  # dual register: humans lose machine furniture
     return reply
 
 
