@@ -5,6 +5,7 @@ no acct-IDs in success lines, bold renderer + code box present, ui moments
 wired end-to-end, composer states cover the code flow."""
 import pathlib
 import sys
+import time
 
 import chatlib
 
@@ -75,6 +76,51 @@ _h = chatlib._human_register("Usage: set-payout <64-hex coin PUBLIC key>\n\u26a0
 check("human payout key line", "PUBLIC key" in _h and "Usage:" not in _h, _h[:90])
 _h = chatlib._human_register("Usage: notify off | notify on\nNotifications = booking created / confirmed / refunded mails (verified email only).")
 check("human notify line", "notifications on" in _h and "Usage:" not in _h, _h[:90])
+
+# 2026-11-25 alignment pass (owner: "verify all places are adjusted")
+# help: humans get the short block, agents keep the full reference
+_h = chatlib.handle_text(str(HUB), "help", "web-laws-help")
+check("human help is short", _h.count("\n") <= 10 and "Usage:" not in _h, _h[:90])
+check("human help has no key syntax", "<64-hex" not in _h and "login-seed" not in _h)
+check("human help ends with the open door", "**What are you looking for?**" in _h)
+_a = chatlib.handle_text(str(HUB), "help", "laws-agent-help")
+check("agent help keeps full reference", "login-seed <seed>" in _a and "set-payout <64-hex" in _a, _a[:90])
+
+# whoami: no acct-id, no tier names, no raw key syntax for humans
+chatlib._SESSIONS["web-laws-who"] = {"ts": time.time() + 9999, "account_id": "acct-deadbeef",
+                                    "verified_by": "email-code", "payout_pk": None, "tokens": {}}
+_w = chatlib._whoami(str(HUB), "web-laws-who")
+check("human whoami hides acct-id and tiers", "acct-" not in _w and "Tier-" not in _w and "<64-hex" not in _w, _w[:90])
+check("human whoami nudges payout", "pay you out" in _w)
+_w = chatlib._whoami(str(HUB), "web-laws-anon")
+check("human anon whoami has no cap", "cap 3" not in _w and "**Paste your email**" in _w, _w[:90])
+
+# greeting: want first, safety second, one bold
+_g = chatlib.handle_text(str(HUB), "hi", "web-laws-greet")
+check("human greeting asks first", "**What are you in the mood for?**" in _g, _g[:90])
+check("human greeting one bold", _g.count("**") == 2)
+
+# composer moments at the silent points
+check("composer hint on email ask", '_set_ui_moment(sender, "email", hint="Paste your email' in chat)
+check("composer hint on list start", '_set_ui_moment(sender, "list", hint="One line is enough' in chat)
+check("composer hint on search hit", '_set_ui_moment(sender, "search", hint="Say ' in chat)
+
+# leftovers: no machine furniture in human success lines
+_mb = chat[chat.index('def _my_bookings('):chat.index('def ', chat.index('def _my_bookings(') + 1)]
+check("human my-bookings has no book syntax",
+      "**what are you in the mood for?**" in _mb
+      and "**what are you in the mood for?**" in _mb.split('if sender.startswith("web-"):')[1].split('return ("You have no bookings')[0])
+check("listed human line drops the id", "is live (id: " not in chat.split('if sess and sender.startswith("web-"):')[1].split("if sess:")[0])
+_anon = chat[chat.index('code = res.get("manage_code", "")'):]
+_web_block, _agent_part = _anon.split('\n    return (f"✅ Listed!', 1)
+check("anon listed keeps the manage widget",
+      "[[secret:manage:" in _web_block and "is live (id: " not in _web_block, _web_block[-120:])
+check("anon listed agent line keeps the id",
+      "is live (id: " in _agent_part[:200])
+check("dev-mode parenthetical still exists for agents",
+      "(dev mode: the code is in the hub log)" in chat)
+check("dev-mode parenthetical is behind a web guard",
+      'if sender.startswith("web-"):' in chat[chat.index('if mode == "logged":'):chat.index('if mode == "sent":')])
 
 print()
 if FAILS:

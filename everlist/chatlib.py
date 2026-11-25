@@ -1086,6 +1086,7 @@ def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
             q = _intake_next_question(d)
             return ("Picking up where we left off — " + q) if q else _intake_preview(d)
         _intake_put(sender, {})
+        _set_ui_moment(sender, "list", hint="One line is enough…")
         return ("\u2728 Let's list it! A few quick questions — one line each.\n"
                 "You can say 'skip' on any of them, 'cancel' to stop.\n\n"
                 + _intake_next_question({}))
@@ -1777,6 +1778,9 @@ def _email_bind(hub_url: str, sender: str, email: str) -> str:
     mode = res.get("delivery", "")
     if mode == "logged":
         _set_ui_moment(sender, "code", hint="Paste the 6-digit code…")
+        if sender.startswith("web-"):
+            return (f"✉️ Sent! "
+                    f"**Check {res.get('email')} — paste the 6-digit code below.** I'll take it from there.")
         return (f"✉️ Sent! (dev mode: the code is in the hub log) "
                 f"**Check {res.get('email')} — paste the 6-digit code below.** I'll take it from there.")
     if mode == "sent":
@@ -1874,6 +1878,9 @@ def _recover_confirm(hub_url: str, email: str, code: str) -> str:
 def _whoami(hub_url: str, sender: str) -> str:
     s = _session(sender)
     if not s:
+        if sender.startswith("web-"):
+            return ("You're chatting without an account. "
+                    "**Paste your email** and I'll set you up.")
         return ("You're chatting anonymously (per-listing codes, cap 3). "
                 "**Paste your email** and I'll set up your account.")
     payout = s.get("payout_pk")
@@ -1885,6 +1892,17 @@ def _whoami(hub_url: str, sender: str) -> str:
              "admin-vouch": "✅ verified: operator vouch (pilot)",
              "email-code": "✅ verified: email code (Tier-1)"}.get(
         vby, "⏳ email not confirmed yet — paste it here to unlock bookings")
+    if sender.startswith("web-"):
+        if vby == "midnight-zk-revoked":
+            vline_h = "⚠️ your Midnight credential was revoked — verification lost"
+        elif vby:
+            vline_h = "✅ Logged in and verified"
+        else:
+            vline_h = "⏳ Logged in — confirm your email to unlock bookings"
+        pline_h = ("payout key set ✅" if payout else
+                   "**no payout key yet** — add one and I can pay you out")
+        return (f"{vline_h} · up to {_ACCOUNT_CAP} listings · {pline_h}. "
+                "Say 'logout' to end the session.")
     return (f"Logged in as {s['account_id']} · {vline} · "
             f"listing cap {_ACCOUNT_CAP} · {pline}. 'logout' to end the session here.")
 
@@ -2452,12 +2470,26 @@ def _create_listing(hub_url: str, sender: str, text: str) -> str:
     _list_counts[sender] = _list_counts.get(sender, 0) + 1
     _tip = ("\n💡 I tagged it (%s) so people actually find it — fine-tune any time "
             "with 'edit %s tags: a, b'." % (", ".join(_added_tags[:5]) or "your words", res.get("id"))) if _added_tags else ""
+    if sess and sender.startswith("web-"):
+        _tip_h = ("\n💡 I tagged it (%s) so people actually find it."
+                  % (", ".join(_added_tags[:5]) or "your words")) if _added_tags else ""
+        _set_ui_moment(sender, "listed", compact=True, hint="Share it or make another ✨")
+        return (f"✅ Listed! '{res.get('title', title)}' is live." + _tip_h + "\n"
+                f"**Share it, or let's set up the next one?**")
     if sess:
         _set_ui_moment(sender, "listed", compact=True, hint="Share it or make another ✨")
         return (f"✅ Listed! '{res.get('title', title)}' is live (id: {res.get('id')}). "
                 f"Anyone can find it with 'search'.\n"
                 f"**Share it, or let's set up the next one?**" + _tip)
     code = res.get("manage_code", "")
+    if sender.startswith("web-"):
+        _tip_h = ("\n💡 I tagged it (%s) so people actually find it."
+                  % (", ".join(_added_tags[:5]) or "your words")) if _added_tags else ""
+        _set_ui_moment(sender, "listed", compact=True, hint="Share it or make another ✨")
+        return (f"✅ Listed! '{res.get('title', title)}' is live." + _tip_h + "\n\n"
+                f"🔑 Save this code somewhere safe — it's the key to your listing.\n"
+                f"[[secret:manage:{_secret_put(sender, 'manage', code)}]]\n"
+                f"**Share it, or let's set up the next one?**")
     return (f"✅ Listed! '{res.get('title', title)}' is live (id: {res.get('id')}). "
             f"Anyone can find it with 'search'." + _tip + "\n\n"
             f"\U0001f511 Your manage code (shown ONCE \u2014 store it!): [[secret:manage:{_secret_put(sender, 'manage', code)}]]\n"
@@ -2674,6 +2706,9 @@ def _my_bookings(hub_url: str, sender: str) -> str:
         return "Sorry — the EverList hub is unreachable right now. Try again shortly."
     mine = data.get("bookings") or []
     if not mine:
+        if sender.startswith("web-"):
+            return ("No bookings yet — **what are you in the mood for?** "
+                    "Say the word and I'll find it.")
         return ("You have no bookings yet. Browse with 'search' and book with "
                 "'book <id> <name>' — free listings book instantly.")
     lines = []
@@ -3042,6 +3077,11 @@ def board_line(sender: str, n: int, listings: list = None) -> str:
             if when:
                 parts.append(when)
             parts.append(cost)
+            if sender.startswith("web-"):
+                _set_ui_moment(sender, "search", hint="Say 'book 1' — or tell me more")
+                return ("Found exactly one that fits — %s%s. **Want me to book it?**"
+                        % (", ".join(parts), extra))
+            _set_ui_moment(sender, "search", hint="Say 'book 1' — or tell me more")
             return ("Found exactly one that fits — %s. Want me to book it?%s"
                     % (", ".join(parts), extra))
     # owner 2026-10-18 (board-only law): free-count / cheapest stats live on
@@ -3569,6 +3609,24 @@ _HELP = (
     "• book <n> <name> — book listing n from your last search (FREE = instant; paid = guidance)\n"
     "• fee — how our fee model stays fair"
 )
+
+
+_HELP_HUMAN = (
+    "Hi! I'm EverList — happy to help you find something to do, book a spot, "
+    "or list your own thing.\n\n"
+    "Here's what I can do:\n"
+    "• Find — tell me a mood: jazz tonight, free yoga this weekend\n"
+    "• Book — say 'book 1' and I'll hold your spot\n"
+    "• List — say 'list' and I'll walk you through it, one question at a time\n"
+    "• Manage — 'my bookings' and 'my listings' show what's yours\n\n"
+    "**What are you looking for?**"
+)
+
+
+def _help(sender: str = "") -> str:
+    """Dual register (owner call 2026-11-24): humans get the short what-I-can-do
+    block; agents keep the full technical command reference byte-identical."""
+    return _HELP_HUMAN if sender.startswith("web-") else _HELP
 
 
 # Identity intro — handed out by the deterministic fast path in handle_text
@@ -4140,7 +4198,7 @@ def brain_meta(hub_url: str, sender: str, text: str, say: str, which: str = "") 
         return (say or "").strip() or (
             "Tell me which event you mean — run a search first, then ask e.g. "
             "'weather at the jazz night' and I'll pull its date, place and forecast.")
-    return (say or "").strip() or _HELP
+    return (say or "").strip() or _help(sender)
 
 
 # owner 2026-09-29 (LLM-first inversion): the brain evaluates fuzzy turns
@@ -4243,6 +4301,7 @@ def brain_list(hub_url: str, sender: str, text: str) -> str:
                     + "." + chr(10) + chr(10) + _intake_next_question(d))
         return _intake_create(hub_url, sender, d)
     _intake_put(sender, {})
+    _set_ui_moment(sender, "list", hint="One line is enough…")
     return ("✨ Let's list it. I'll ask a few things — answer each in one line.\n"
             + _intake_next_question({}))
 
@@ -4577,6 +4636,13 @@ def _social_fallback_reply(low, hub_url, sender):
         return ("Gern! \U0001F60A Wenn du bereit bist: 'jazz tonight', 'free yoga', "
                 "'sushi' -- sag Bescheid.")
     if _SOCIAL_GREET_RX.match(bare):
+        if sender.startswith("web-"):
+            return (
+                "Hey! 👋 I'm EverList — happy to help! I find things to do and "
+                "book them for you, all in one chat.\n\n"
+                "**What are you in the mood for?** Jazz tonight, free yoga this weekend, "
+                "sushi — tell me and I'll find it.\n"
+                "And no worries: your money is only released once the event is over.")
         return (
             "Hey! 👋 I'm EverList — I find things to do and book them for you, "
             "all in one chat. Your money is only released once the event's over, so "
@@ -5648,6 +5714,7 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
             # never re-ask a name already provided
             _pending_book_put(sender, lid, str(target.get("title") or ""), "need_account",
                               who=who or "")
+            _set_ui_moment(sender, "email", hint="Paste your email…")
             return (f"'{target.get('title')}' is FREE — happy to book it right here!\n"
                     "**Paste your email** and I'll set you up and hold your spot.")
         if not who:
@@ -5733,7 +5800,7 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
 
     # --- greeting/help
     if low in ("help", "menu", "commands", "help me", "help please", "help pls"):
-        return _HELP   # full command reference (tests: set-payout PUBLIC warning)
+        return _help(sender)   # dual register: humans short, agents full reference
 
     # R4b: 'back to my listing' resumes a real draft or says honestly that
     # nothing is in progress -- never invent state (battery 2026-09-22).

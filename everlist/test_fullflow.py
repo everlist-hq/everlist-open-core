@@ -193,12 +193,12 @@ def main():
         sanctioned pilot-era human check and burns no email quota."""
         d = client.say("signup " + email)
         r1 = d.get("reply") or ""
-        # Law 5 (2026-11-23): the signup reply no longer carries the acct id;
-        # whoami is the sanctioned test surface for it.
-        r_who = (client.say("whoami") or {}).get("reply") or ""
-        m = re.search(r"acct-[0-9a-f]+", r_who)
-        if m:
-            hub_call("POST", "/accounts/vouch", {"account_id": m.group(0)},
+        # 2026-11-25: human whoami carries no acct ids (copy laws); the
+        # machine face /api/me is the sanctioned scrape surface.
+        _me = client.get("/api/me") or {}
+        _acct = (_me.get("account") or {}).get("account_id") or ""
+        if _acct:
+            hub_call("POST", "/accounts/vouch", {"account_id": _acct},
                      {"X-Admin-Key": "ff-admin"})
         return r1, ""
 
@@ -346,7 +346,7 @@ def main():
     # ==================================================================
     e = C()
     d = e.say("whoami")
-    check("E1 anon whoami", "chatting anonymously" in (d.get("reply") or ""),
+    check("E1 anon whoami", "Paste your email" in (d.get("reply") or ""),
           (d.get("reply") or "")[:90])
     d = e.say("set-payout deadbeef")
     # web journey -> human register (owner call 2026-11-24)
@@ -355,7 +355,7 @@ def main():
     signup_verified(e, "egon@example.com")
     d = e.say("whoami")
     r = d.get("reply") or ""
-    check("E3 whoami logged-in + verified", "Logged in as acct-" in r
+    check("E3 whoami logged-in + verified", "Logged in and verified" in r
           and "verified" in r.lower(), r[:120])
     d = e.say("set-payout deadbeef")
     # web journey -> human register (owner call 2026-11-24): no 'Usage:' syntax
@@ -433,7 +433,7 @@ def main():
     r = d.get("reply") or ""
     check("E19 account erased", "is erased" in r and "archived" in r, r[:130])
     d = e2.say("whoami")
-    check("E20 session ended after erase", "chatting anonymously" in (d.get("reply") or ""),
+    check("E20 session ended after erase", "Paste your email" in (d.get("reply") or ""),
           (d.get("reply") or "")[:90])
 
     # ==================================================================
