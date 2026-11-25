@@ -101,7 +101,7 @@ def spawn(extra_env=None):
     env = {**os.environ, "HUB_STATE_FILE": os.path.join(tmp, "state.json"),
            "HUB_POW_SIGNUP_BITS": "8", "PYTHONUNBUFFERED": "1",
            "EVERLIST_IMPORT_ALLOW_PRIVATE": "1",
-           "HUB_LIMIT_DRAFT": "8",
+           "HUB_LIMIT_DRAFT": "10",
            "EVERLIST_ENRICH": "off",
            **(extra_env or {})}
     logf = open(os.path.join(tmp, "hub.log"), "w")
@@ -169,7 +169,19 @@ check("R text draft still 200", st == 200 and res.get("draft", {}).get("title") 
 check("R text path carries no needs_confirm", "needs_confirm" not in res)
 
 # ---- chat journey: import seeds the wizard, wizard completes to a listing ----
+# Hermetic draft store (2026-11-25): chatlib keeps a durable per-sender draft
+# shadow in sqlite; unconfigured, that db is THIS directory's hub.db - shared
+# by every run. With the fixed sender names below, a rerun inside the 15-min TTL
+# resumed the previous run's half-filled draft (N1b/N4 went red on rerun).
+# Point the in-process store at a private dir; spawned hubs keep their own env.
+_TMP_DRAFTS = tempfile.mkdtemp(prefix="hub-import-drafts-")
 import chatlib
+chatlib.storage.configure(os.path.join(_TMP_DRAFTS, "state.json"))
+_dbc = chatlib.storage._draft_db()
+_dbf = _dbc.execute("PRAGMA database_list").fetchall()[0][2]
+_dbc.close()
+check("H0 durable draft store is private to this run (never the shared hub.db)",
+      os.path.realpath(_dbf).startswith(os.path.realpath(_TMP_DRAFTS) + os.sep), _dbf)
 S = "import-journey"
 r1 = chatlib.handle_text(HUB, f"import {FX}/jsonld", sender=S)
 check("J import reply previews draft", "ImportLadder Ceramics Evening" in r1 and
@@ -193,11 +205,57 @@ chatlib.handle_text(HUB, "list", sender=S2)
 r = chatlib.handle_text(HUB, f"import {FX}/meta", sender=S2)
 check("K mid-wizard import breaks out + reseeds", "ImportLadder Paint Friday" in r and "cost" in r.lower(), r[:200])
 
+
+# ---- bare link = import while a listing is in progress (owner 2026-11-25: ----
+# the wizard opener promises "paste the link", so no command word is needed)
+r0 = chatlib.handle_text(HUB, "list", sender="import-opener")
+check("N0 list opener promises the link path in plain words", "Paste the link" in r0 and "fill in what I can" in r0, r0[:200])
+r0b = chatlib.handle_text(HUB, "list", sender="import-opener")   # listing already open
+check("N0b repeat list mid-listing keeps the link path visible",
+      "already listing" in r0b.lower() and "Paste the link" in r0b, r0b[:240])
+
+S3 = "import-barelink"
+chatlib.handle_text(HUB, "list", sender=S3)
+r = chatlib.handle_text(HUB, f"{FX}/jsonld", sender=S3)   # mid-wizard, title step
+check("N1 bare link mid-wizard imports + reseeds (never becomes the title)",
+      "ImportLadder Ceramics Evening" in r and "name of your thing" not in r.lower(), r[:200])
+check("N2 no listing in progress: a bare link stays out of intake (normal routing)",
+      chatlib._intake_reply(HUB, "import-barelink-nowizard", f"{FX}/meta") is None)
+check("N3 whole-message anchor (a link inside a sentence is not an import)",
+      chatlib._INTAKE_BARE_LINK_RX.match(f"find me something like {FX}/jsonld") is None
+      and chatlib._INTAKE_BARE_LINK_RX.match("www.example.at/event") is not None)
+S5 = "import-barelink-loc"
+chatlib.handle_text(HUB, "list", sender=S5)
+for _a in ("Rooftop Jam Session", "0", "2099-08-01"):      # title, price, date
+    chatlib.handle_text(HUB, _a, sender=S5)
+r = chatlib.handle_text(HUB, f"{FX}/jsonld", sender=S5)   # a pasted link at "Where?"
+check("N1b at the location question a pasted link is the answer (never an import)",
+      "Read your page" not in r
+      and str(chatlib._intake_get(S5)["fields"].get("location", "")).startswith("http"), r[:200])
+S6 = "import-barelink-desc"
+chatlib.handle_text(HUB, "list", sender=S6)
+for _a in ("Rooftop Jam Session", "0", "2099-08-01", "Vienna", "skip", "skip"):
+    chatlib.handle_text(HUB, _a, sender=S6)               # title..location; type + size skipped
+r = chatlib.handle_text(HUB, f"{FX}/meta", sender=S6)     # a pasted link at the pitch question
+check("N1c at the description question a pasted link is the answer (never an import)",
+      "Read your page" not in r
+      and chatlib._intake_get(S6)["fields"].get("description", "").startswith("http"), r[:200])
+
+# ---- unreadable link mid-listing: nothing lost, open question re-asked (owner 2026-11-25)
+S7 = "import-barelink-fail"
+chatlib.handle_text(HUB, "list", sender=S7)
+chatlib.handle_text(HUB, "Rooftop Jam Session", sender=S7)   # title typed by hand
+r = chatlib.handle_text(HUB, f"{FX}/pdfish", sender=S7)      # unreadable link at the price step
+check("N4 unreadable link mid-listing: honest lead, nothing lost, open question re-asked",
+      "couldn't read a listing" in r and "Nothing is lost" in r
+      and "what it costs" in r.lower() and "say 'list'" not in r
+      and chatlib._intake_get(S7)["fields"].get("title") == "Rooftop Jam Session", r[:240])
+
 # ---- help row discoverability ----
 r = chatlib.handle_text(HUB, "help", sender="import-help-check")
 check("H help lists import", "import <link>" in r)
 
-# ---- per-source rate wall LAST (cap 8; exactly 8 url drafts consumed above) ----
+# ---- per-source rate wall LAST (cap 10; exactly 10 url drafts consumed above: 8 ladder + 2 bare-link) ----
 st, _ = post(HUB, "/listing/draft", {"url": FX + "/jsonld"}, token=TOK)
 check("L rate wall 429 after cap", st == 429, f"{st}")
 

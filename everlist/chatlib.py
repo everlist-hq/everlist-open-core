@@ -1061,6 +1061,20 @@ def _intake_clarify(hub_url: str, key: str, fields: dict) -> str:
                 "type, capacity, pitch. Only the title is required; skip the rest.")
     return body + nl + nl + _intake_next_question(fields)
 
+
+def _list_opener(fields: dict) -> str:
+    """First reply of the guided listing wizard - ONE source for both entry
+    points (bare 'list' and the LLM-classified list intent). Owner
+    2026-11-25: the Discover header lost its import button; the chat owns
+    link import, so the opener must SAY that a pasted link works (the
+    bare-link hook in _intake_reply makes that promise true)."""
+    return ("\u2728 Let's list it! A few quick questions \u2014 one line each.\n\n"
+            "Already online somewhere? Paste the link and I'll fill in what I can "
+            "\u2014 you review it before anything goes live.\n\n"
+            "You can say 'skip' on any of them, 'cancel' to stop.\n\n"
+            + _intake_next_question(fields))
+
+
 def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
     """Conversational listing intake. Returns a reply string, or None when
     the message isn't intake-related (caller falls through to normal routing).
@@ -1076,7 +1090,12 @@ def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
         if s:
             q = _intake_next_question(s["fields"])
             if q:
-                return "We're already listing something. " + q
+                # same link promise as _list_opener (owner 2026-11-25: the chat
+                # owns link import): a visitor with an open or saved draft who
+                # presses List again must still see the link path
+                return ("We're already listing something." + chr(10) * 2
+                        + "Already online somewhere? Paste the link and I'll "
+                          'fill in what I can — you review it before anything goes live.' + chr(10) * 2 + q)
             return _intake_preview(s["fields"])
         # W2 item 11: restart recovery (G2) — hot store died (restart/TTL);
         # a durable draft resumes silently instead of starting over.
@@ -1087,9 +1106,7 @@ def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
             return ("Picking up where we left off — " + q) if q else _intake_preview(d)
         _intake_put(sender, {})
         _set_ui_moment(sender, "list", hint="One line is enough…")
-        return ("\u2728 Let's list it! A few quick questions — one line each.\n"
-                "You can say 'skip' on any of them, 'cancel' to stop.\n\n"
-                + _intake_next_question({}))
+        return _list_opener({})
 
     if not s:
         # W2 item 11: orphan-confirm resume — on bare confirm/without hot store,
@@ -1113,6 +1130,19 @@ def _intake_reply(hub_url: str, sender: str, text: str) -> str | None:
                     "listing -- or tell me what you feel like: 'jazz tonight', "
                     "'free yoga', 'sushi'.")
         return None  # not in intake; normal routing
+
+    # --- bare link = import (owner 2026-11-25) ------------------------------------
+    # The opener promises "paste the link": while a listing is in progress, a
+    # message that is ONLY a link is an import - the same reseed law as the
+    # explicit 'import <url>' (a failed import never touches the draft). One
+    # exception: at the location and description questions a pasted link is
+    # the answer (a map or 'more info' link must never reseed the draft).
+    # With no listing in progress nothing changes.
+    _bl_sk = set(s["fields"].get("__skipped", []))
+    _bl_cur = next((k for k, _, _ in _INTAKE_STEPS
+                    if not s["fields"].get(k) and k not in _bl_sk), None)
+    if _INTAKE_BARE_LINK_RX.match(t) and _bl_cur not in ("location", "description"):
+        return _import_listing(hub_url, sender, t, in_wizard=True)
 
     # --- control words ---
     if low in ("cancel", "stop", "nevermind", "never mind", "abort"):
@@ -1334,7 +1364,17 @@ def _intake_after_edit(fields: dict) -> str:
     return (chr(0x2713) + " " + q) if q else _intake_preview(fields)
 
 
-def _import_listing(hub_url: str, sender: str, arg: str) -> str:
+def _resume_listing(sender: str, lead: str) -> str:
+    """Failure copy for a link pasted INSIDE the listing wizard. Every import
+    failure returns before anything is seeded, so the draft is untouched: say
+    so and ask the open question again - never 'say list' to someone who is
+    mid-listing (owner 2026-11-25)."""
+    cur = _intake_get(sender)
+    q = _intake_next_question(cur["fields"]) if cur else ""
+    return lead + ((chr(10) * 2 + q) if q else "")
+
+
+def _import_listing(hub_url: str, sender: str, arg: str, in_wizard: bool = False) -> str:
     """Import ladder v1 (owner GO 2026-11-12, spec-import-and-badges §3):
     'import <url>' fetches an EXISTING page (SSRF-walled enrich.draft_from_url),
     extracts a prefilled DRAFT and SEEDS the guided listing wizard with it —
@@ -1345,12 +1385,14 @@ def _import_listing(hub_url: str, sender: str, arg: str) -> str:
     if not url:
         return ("Import a listing from a link:\n"
                 "  import https://your-event-page.example\n"
-                "I read the page and prefill a draft — you review and confirm "
+                "I read the page and fill in what I can — you review and confirm "
                 "before anything is published. (No link handy? Say 'list' and "
                 "we'll do it together.)")
     if not url.lower().startswith(("http://", "https://")):
         url = "https://" + url
     if len(url) > 2048:
+        if in_wizard:
+            return _resume_listing(sender, 'That link is too long (max 2048 characters). Nothing is lost: we just go on here.')
         return "That link is too long (max 2048 characters)."
     try:
         # A6 lesson: /access answers 200 or 201 — ignore the code, read tokens.
@@ -1358,11 +1400,17 @@ def _import_listing(hub_url: str, sender: str, arg: str) -> str:
         token = acc["tokens"]["list"]
         code, res = _hub_post(hub_url, "/listing/draft", {"url": url}, token=token)
     except Exception:
+        if in_wizard:
+            return _resume_listing(sender, "Sorry — I can't read links right now. Try again in a moment. Nothing is lost: we just go on here.")
         return "Sorry — the EverList hub is unreachable right now. Try again shortly."
     if code == 429:
+        if in_wizard:
+            return _resume_listing(sender, 'Import limit reached for now — try again in a bit. Nothing is lost: we just go on here.')
         return ("Import limit reached for now — try again in a bit, or say "
                 "'list' to type it directly.")
     if code != 200:
+        if in_wizard:
+            return _resume_listing(sender, "I couldn't read a listing out of that page — some sites don't let me. Nothing is lost: we just go on here.")
         return ("I couldn't read a listing out of that page. You can paste the "
                 "details instead — say 'list' and we'll do it together.")
     d = res.get("draft") or {}
@@ -1378,6 +1426,8 @@ def _import_listing(hub_url: str, sender: str, arg: str) -> str:
     if d.get("description"):
         fields["description"] = str(d["description"])[:500]
     if not fields.get("title"):
+        if in_wizard:
+            return _resume_listing(sender, "I found the page but couldn't pull a listing out of it. Nothing is lost: we just go on here.")
         return ("I found the page but couldn't pull a listing out of it. "
                 "Say 'list' and we'll do it together in a few lines.")
     _intake_put(sender, fields)  # seeds the guided wizard (durable shadow too)
@@ -1541,6 +1591,15 @@ _INTAKE_BOOK_RX = re.compile(
     r"|(?:please\s+(?:book|reserve)|i'?d\s+like\s+to\s+(?:book|reserve)"
     r"|c(?:an|ould)\s+you\s+(?:book|reserve)|bitte\s+(?:buch\w*|reservier\w*)"
     r"|\b(?:book|reserve)\b[^.?!\n]{0,80}?\bfor\s+(?:me|us)\b)",
+    re.IGNORECASE)
+
+
+# Owner 2026-11-25: a message that is ONLY a link (http(s):// or www. plus one
+# token, nothing else). _intake_reply uses it while a listing is in progress:
+# "paste the link" is then an import, except at the location and description
+# questions (there a pasted link is the answer). A link inside a longer message is not.
+_INTAKE_BARE_LINK_RX = re.compile(
+    r"\s*(?:https?://|www\.)[^\s<>\"']+\s*$",
     re.IGNORECASE)
 
 
@@ -3617,7 +3676,7 @@ _HELP_HUMAN = (
     "Here's what I can do:\n"
     "• Find — tell me a mood: jazz tonight, free yoga this weekend\n"
     "• Book — say 'book 1' and I'll hold your spot\n"
-    "• List — say 'list' and I'll walk you through it, one question at a time\n"
+    "• List — say 'list' and I'll walk you through it, or paste your page link and I'll fill it in\n"
     "• Manage — 'my bookings' and 'my listings' show what's yours\n\n"
     "**What are you looking for?**"
 )
@@ -4302,8 +4361,7 @@ def brain_list(hub_url: str, sender: str, text: str) -> str:
         return _intake_create(hub_url, sender, d)
     _intake_put(sender, {})
     _set_ui_moment(sender, "list", hint="One line is enough…")
-    return ("✨ Let's list it. I'll ask a few things — answer each in one line.\n"
-            + _intake_next_question({}))
+    return _list_opener({})
 
 
 def brain_resume_booking(hub_url: str, sender: str, who: str = ""):

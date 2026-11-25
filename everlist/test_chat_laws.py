@@ -122,6 +122,27 @@ check("dev-mode parenthetical still exists for agents",
 check("dev-mode parenthetical is behind a web guard",
       'if sender.startswith("web-"):' in chat[chat.index('if mode == "logged":'):chat.index('if mode == "sent":')])
 
+
+# owner 2026-11-25: the Discover header lost its import button - the chat owns
+# link import, so the wizard opener must SAY it and a bare pasted link must work.
+check("list opener promises the link path (both entry points share one opener)",
+      "Paste the link" in chat and "def _list_opener(fields: dict) -> str:" in chat
+      and chat.count("return _list_opener({})") == 2)
+check("bare link = import only while a listing is in progress; location + description questions excluded",
+      'if _INTAKE_BARE_LINK_RX.match(t) and _bl_cur not in ("location", "description"):' in chat
+      and 'def _own_site_link' not in chat)
+check("human help describes the link path inside the list flow (no cold import promised)",
+      "paste your page link and I'll fill it in" in chat)
+_op = chatlib._list_opener({})
+check("web list opener: link path named, one bold, one emoji, no syntax parenthetical",
+      "Paste the link" in _op and _op.count("**") == 2 and _op.count(chr(0x2728)) == 1
+      and "(example:" not in _op)
+
+check("in-listing link import failures re-ask the open question (never 'say list' mid-listing)",
+      "def _import_listing(hub_url: str, sender: str, arg: str, in_wizard: bool = False) -> str:" in chat
+      and chat.count("if in_wizard:") == 5 and "def _resume_listing(sender: str, lead: str) -> str:" in chat
+      and "return _import_listing(hub_url, sender, t, in_wizard=True)" in chat)
+
 print()
 if FAILS:
     print("%d FAILED" % len(FAILS))
