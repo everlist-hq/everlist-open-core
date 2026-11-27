@@ -40,6 +40,7 @@ def leaks_stack(body):
 TMP = tempfile.mkdtemp(prefix="hub-dast-")
 PORT = free_port(); BASE = f"http://127.0.0.1:{PORT}"
 env = {**os.environ, "HUB_STATE_FILE": os.path.join(TMP, "state.json"),
+       "HUB_DATA_DIR": TMP,  # review-tool law: hub.db NEVER the dev one
        "HUB_POW_SIGNUP_BITS": "8", "PYTHONUNBUFFERED": "1"}
 logf = open(os.path.join(TMP, "hub.log"), "a")
 proc = subprocess.Popen([sys.executable, os.path.join(HERE, "app.py"), str(PORT)],

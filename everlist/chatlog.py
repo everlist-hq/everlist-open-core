@@ -4,7 +4,9 @@ message + reply to improve the chat.
 Laws:
 - NEVER break the chat: every failure inside here is swallowed.
 - NEVER store secrets: signup seeds (64-hex), login seeds, pvt- deal claims
-  and acct- login codes are redacted before anything hits disk.
+  and acct- login codes are redacted before anything hits disk, and so are
+  pasted email addresses. Control markers ([[pay:id]], [[secret:type:ref]])
+  may remain - they are vault POINTERS; the values never touch the log.
 - Sender privacy: only a 12-char sha256 prefix of the sender id is stored.
 - Rotation: chatlog.jsonl -> chatlog.jsonl.1 at 10 MB (one generation kept).
 - Off switch: EVERLIST_CHATLOG=off|0|false|none disables writing entirely.
@@ -33,6 +35,7 @@ _tls = threading.local()   # per-thread nesting depth for handle_text re-entries
 _SEED_RX = re.compile(r"\b[0-9a-fA-F]{64}\b")            # signup/login seed
 _ACCT_RX = re.compile(r"\bacct-[0-9a-f]{8}\b")           # account login code
 _CLAIM_RX = re.compile(r"\bpvt-[0-9a-f]{16}\b")          # private-deal claim
+_EMAIL_RX = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")  # pasted addresses
 
 
 def _redact(text: str) -> str:
@@ -41,6 +44,7 @@ def _redact(text: str) -> str:
     s = _SEED_RX.sub("[seed-redacted]", text)
     s = _ACCT_RX.sub("[acct-redacted]", s)
     s = _CLAIM_RX.sub("[claim-redacted]", s)
+    s = _EMAIL_RX.sub("[email-redacted]", s)
     return s
 
 

@@ -38,6 +38,12 @@ This page is exact, not marketing. Every claim maps to code (app.py, SPEC §12a/
 - **Owner-only**: archived-listing view (`/listings?archived=1` requires the account token)
 - **The hub operator** (you, during the pilot): the same public surface plus `state.json`. No third-party analytics, no tracking, no external sharing
 
+## Chat improvement log
+
+- **Every chat message and its reply** is kept in a local log on the hub server so the chat can be reviewed and improved (since 2026-09-18).
+- **Redacted before anything is written**: seeds, login codes, private-deal claims and pasted email addresses are stripped; sender ids are stored only as a short hash.
+- **Local only**: the log lives on the hub server and in the operator's review copy; it rotates at 10 MB (one older generation kept) and is never shared.
+
 ## Interim honesty (pilot stage)
 
 - Human-verification today = email code (Tier-1, implemented 2026-10-03: confirming the 6-digit code sets human_verified with verified_by 'email-code') or operator vouch (fast-lane); Tier-2 buyer gating stays midnight-zk/admin-vouch only; production target = Midnight zk-personhood (A2) — prove *one human*, reveal *nothing*

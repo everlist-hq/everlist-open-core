@@ -163,5 +163,22 @@ class DepthGuard(unittest.TestCase):
         self.assertEqual(lines[0]["text"], "book the first one for Alex")
 
 
+class Disclosure(unittest.TestCase):
+    """Owner call (keep a log of all chat interactions) + privacy honesty:
+    the log is disclosed on the privacy page in both locales."""
+
+    def _src(self, name):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_privacy_sources_carry_the_disclosure(self):
+        self.assertIn("Chat improvement log", self._src("pages.py"))
+        de = self._src("i18n.py")
+        self.assertIn("Chat improvement log", de)
+        self.assertIn("Chat-Verbesserungsprotokoll", de)
+        self.assertIn("## Chat improvement log", self._src("PRIVACY.md"))
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

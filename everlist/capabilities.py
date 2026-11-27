@@ -13,6 +13,7 @@ new capability added later = one entry here (brain, chat, docs all read it).
 """
 
 import os
+import re
 HUB_BRAND = os.environ.get("HUB_BRAND", "EverList")  # independence law 2026-11-21
 
 # ---------------------------------------------------------------- CAN ----
@@ -31,6 +32,12 @@ CAN = [
      "Search is what I do best: tell me what you're after ('jazz tonight', "
      "'free yoga this weekend') and the board fills up. Say 'book 1' on any "
      "result."),
+    ("categories",
+     ("what categories", "categories", "kategorien"),
+     "The events board runs these categories: meetup, concert, workshop, "
+     "conference, market, sports, community, party, exhibition. Organizers "
+     "pick the closest fit when listing ('other' exists too) - tell me what "
+     "you feel like and I'll search across all of them."),
     ("promo_discount",
      ("discount code", "promo code", "promo", "rabatt", "discount",
       "gutschein"),
@@ -154,14 +161,22 @@ def answer_for(text: str):
     low = (text or "").lower()
     best = None
     best_len = 0
+
+    def _hit(k):
+        # R16 owner log 2026-11-27: word boundaries, never substrings ('cat'
+        # matched inside "what categories are there?" -> pets answer). A
+        # trailing plural/inflection still hits ('bookings' -> 'booking').
+        return bool(re.search(r"(?<![a-zäöüß])" + re.escape(k)
+                             + r"(?:s|es)?(?![a-zäöüß])", low))
+
     for _cid, kws, ans in CANNOT:
         for k in kws:
-            if k in low and len(k) > best_len:
+            if _hit(k) and len(k) > best_len:
                 best, best_len = ans, len(k)
     if best:
         return best
     for _cid, kws, ans in CAN:
         for k in kws:
-            if k in low and len(k) > best_len:
+            if _hit(k) and len(k) > best_len:
                 best, best_len = ans, len(k)
     return best

@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 
@@ -2791,7 +2792,70 @@ _FILLER_WORDS = {"find", "me", "a", "an", "the", "for", "please", "show", "us", 
                  # R8 recap 2026-10-12: German question/search particles — dead
                  # keywords after the gate consumed the real intent ('was ist
                  # los in wien…' used to mush 'ist los' into keyword tags).
-                 "was", "ist", "los", "wasn", "wasnt"}
+                 "was", "ist", "los", "wasn", "wasnt",
+                 # R9 owner log 2026-11-27: question particles are dead keywords, EN + DE
+                 # (was gibt es ... / what is on ... used to query gibt + es + what + is).
+                 "gibt", "es", "mir", "mich", "bitte", "suche", "such", "zeig",
+                 "zeige", "zeigen", "etwas", "irgendetwas", "irgendwas", "hier",
+                 "what", "whats", "is", "are", "on", "there", "things", "thing",
+                 "something", "happening", "tonight", "today", "tomorrow",
+                 # R9 2026-11-27: German function words are dead keywords too
+                 # (a place phrase like in-der-Naehe-von-Wien used to query der + naehe).
+                 "der", "die", "das", "dem", "den", "des", "von", "bei", "nähe", "naehe", "gegend", "umgebung",
+                 # R11 owner log 2026-11-27 (629 logged turns): frame words
+                 # still searched as keywords - any x11, yes x3, nothing x2,
+                 # publish, you, about, how, gibts. Dead in EN and DE; when
+                 # nothing remains the plain dated board search runs.
+                 "any", "yes", "no", "nothing", "none",
+                 "publish", "you", "about", "how", "gibts",
+                 # R11b: German search frames ('ich suche ...', 'was gibts
+                 # ...') and the boredom frame from the logged transcript.
+                 "ich", "möchte", "moechte", "gerne", "habe", "bin",
+                 "wo", "wie", "bored",
+                 # R18: question/identity frames and German 'im' - dead as
+                 # keywords ('who am i' searched q=who; 'im november' q=im).
+                 "who", "whos", "whose", "im", "kann",
+                 # R18: EN auxiliaries/conjunctions - pure question frames,
+                 # never search material ('most of these have ended already').
+                 "and", "or", "but", "most", "these", "they",
+                 "have", "has", "had", "been", "already", "still", "just",
+                 "yet", "does", "did", "can", "cant", "cannot",
+                 "could", "should", "would",
+                 # R18: negative-contraction stems are dead too ('don't' ->
+                 # don, 'won't' -> won) - never search material.
+                 "don", "won", "isn", "aren", "doesn", "didn",
+                 "hasn", "haven", "couldn", "shouldn", "wouldn"}
+
+
+def _kw_stem(w: str) -> str:
+    """R18 owner log 2026-11-27: strip contraction tails so 'what's' and
+    "i'm' land on the filler list (what/i) instead of searching q=what's."""
+    for _suf in ("'s", "'re", "'m", "'ll", "'ve", "'d", "'t",
+                 "\u2019s", "\u2019re", "\u2019m", "\u2019ll",
+                 "\u2019ve", "\u2019d", "\u2019t"):
+        if w.endswith(_suf):
+            return w[:-len(_suf)]
+    return w
+
+
+# dead for the fresh-search cut: 'free' is a FILTER (R14), the nouns are the
+# board itself - none of them is ever what somebody is looking for.
+_KW_SKIP_SEARCH = ("free", "search", "find", "listings", "events", "show",
+                   "event", "listing")
+
+
+def _kw_cut(words, extra_skip=()):
+    """R18: the ONE keyword cut, shared by every search tier - contraction
+    stems, dead frame words and single letters never become q= keywords.
+    Order and duplicates are preserved (downstream takes the first terms)."""
+    out = []
+    for _w in words:
+        _w = _kw_stem(_w)
+        if (_w in _FILLER_WORDS or len(_w) <= 1
+                or _w in _KW_SKIP_SEARCH or _w in extra_skip):
+            continue
+        out.append(_w)
+    return out
 
 
 def _show_results(hub_url: str, sender: str, arg: str) -> str:
@@ -3163,7 +3227,13 @@ _LOC_JUNK = frozenset((
     "return", "addition", "total", "short", "future",
     "past", "english", "german", "morning", "afternoon",
     "evening", "night", "noon", "midnight", "week",
-    "weekend", "month", "today", "tomorrow", "this"))
+    "weekend", "month", "today", "tomorrow", "this",
+    # R13 owner log 2026-11-27: months are time windows, never places
+    # ('in october' queried location=october on prod).
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+    "januar", "februar", "märz", "maerz", "mai", "juni", "juli",
+    "oktober", "dezember", "wochenende", "wochenendes"))
 
 
 def _loc_ok(loc: str) -> bool:
@@ -3175,9 +3245,15 @@ def _loc_ok(loc: str) -> bool:
     # P1b 2026-10-11: a place never STARTS with a preposition — 'in vienna'
     # captured whole (double-preposition rebuild) is a parse artifact, not a
     # place. Reject before any other check.
-    if loc.split()[0] in ("in", "near", "around", "at", "im", "the", "a", "an"):
+    if loc.split()[0] in ("in", "near", "around", "at", "im", "the", "a", "an", "my",
+                          "der", "das", "dem", "des", "meiner"):
         return False
     if loc in _LOC_JUNK:
+        return False
+    # 2026-11-26: EVERY token must be place-plausible - 'me enabled' (from
+    # '...and is near me enabled?') slipped through as a whole phrase.
+    if any(t in _LOC_JUNK or t in _CONCEPTS or (t.endswith("s") and t[:-1] in _CONCEPTS)
+           for t in loc.split()):
         return False
     if loc in _CONCEPTS:
         return False
@@ -3201,7 +3277,11 @@ _LOC_RX = re.compile(
     r"|january|february|march|april|may|june|july|august|september|october|november|december"
     r"|januar|februar|m(?:ä|ae|a)rz|mai|juni|juli|oktober|dezember"
     r"|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
-    r"|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)\b|[,.!?;:]|$)")
+    r"|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag"
+    # R12 owner log 2026-11-27: German window words end the place capture
+    # ('in wien dieses wochenende' glued the whole phrase into the location).
+    r"|n(?:ä|ae|a)chst\w*|dies\w*|kommend\w*|wochenende\w*|woche\w*"
+    r"|monat\w*|heute|morgen)\b|[,.!?;:]|$)")
 
 
 def _extract_location(text: str):
@@ -3209,7 +3289,12 @@ def _extract_location(text: str):
     of raw text with the FULL guard set. Shared by brain_search (so an LLM
     action that drops the place is repaired from the user's own words) and by
     _smart_search's validation. Returns a lowercase place or None."""
+    # Owner log 2026-11-27: a near-me phrase is never a place (the old parse
+    # captured it whole as the city).
     low = re.sub(r"[?!.;:,]+", " ", (text or "").strip().lower()).strip()
+    low = _NEARME_TOK_RX.sub(" ", low).strip()
+    # "in der Naehe von <place>" names a PLACE: hand the place to the parser.
+    low = re.sub(r"\b(?:in|near|around|bei)\s+(?:der|dem)\s+(?:n\u00e4he|naehe|gegend|umgebung)\s+von\s+", " in ", low)
     m = _LOC_RX.search(low)
     if not m:
         return None
@@ -3348,13 +3433,59 @@ def _fuzzy_loc(hub_url: str, params: list, loc: str) -> str | None:
         loc.lower(), [p.lower() for p in places], n=1, cutoff=0.8)
     return hit[0] if hit else None
 
+_NEARME_SEARCH_NOTE = " Near me is on - the board now sorts nearest first."
+
+
+def _stash_loc_suffix(sender: str, turn: str) -> str:
+    """Rot session 2026-11-27 (gate C1.2 forensics): a conversational
+    narrowing ('the jazz one sounds nice') happens INSIDE the last search's
+    context - the deterministic fallback tiers rebuild it as a fresh command
+    and silently dropped the stash's place, widening the search (prod brain
+    merge keeps filters; the fallback must match). Only a turn naming its
+    own place, or an explicit everywhere, may widen."""
+    try:
+        low_t = (turn or "").lower()
+        if _extract_location(low_t):
+            return ""
+        if re.search(r"\b(everywhere|anywhere|all over|ueberall|überall)\b", low_t):
+            return ""
+        _sl = ((_LAST_SEARCH.get(sender) or {}).get("filters") or {}).get("location")
+        if _sl:
+            return " in " + str(_sl)
+    except Exception:
+        return ""
+    return ""
+
+
 def _smart_search(hub_url: str, text: str, sender: str = "") -> str:
+    """Owner law 2026-11-27 (just enable it): a search that itself says near
+    me (jazz near me, what is on near me tonight?) flips the chip too - the
+    [[nearme]] marker rides the search reply for web senders only; agents
+    get plain text. The core search strips the token from the keywords."""
+    out = _smart_search_core(hub_url, text, sender)
+    if (isinstance(out, str) and sender.startswith("web-")
+            and _NEARME_TOK_RX.search((text or "").lower())
+            and not out.startswith(("[[nearme]]", "Sorry", "Search rejected"))):
+        out = "[[nearme]]" + out + _NEARME_SEARCH_NOTE
+    return out
+
+
+def _smart_search_core(hub_url: str, text: str, sender: str = "") -> str:
     """Natural-language search: 'find me a free yoga class' -> max_price=0 + word match.
     Multi-word queries union per-word matches (hub q is substring-AND by design).
     Owner GO 2026-10-06: 'but not hiking' excludes, 'in the morning/after work'
     filters listing time, unknown-but-plausible cities fuzzy-match the board."""
     low = re.sub(r"[?!.;:]+", " ", text.strip().lower()).strip()
-    free = "free" in low.split()
+    # Near-me transcript law: the feature phrase leaves BEFORE the place
+    # regex runs - its span must never be eaten into a junk capture.
+    low = _NEARME_TOK_RX.sub(" ", low).strip()
+    # R14 owner log 2026-11-27 ('kostenlose yoga in wien' searched the word
+    # instead of filtering): every EN/DE free form sets the filter and the
+    # matched word leaves the keyword text.
+    _frem = re.search(r"\b(free|gratis|kostenlos(?:e[nrms]?)?)\b", low)
+    free = bool(_frem)
+    if _frem:
+        low = (low[:_frem.start()] + " " + low[_frem.end():]).strip()
     # C2 structured qualifiers, parsed OUT of the keyword text (regex spans so
     # dates/prices survive intact; qualifiers AND-combine in the hub):
     qual: dict[str, str] = {}
@@ -3382,9 +3513,12 @@ def _smart_search(hub_url: str, text: str, sender: str = "") -> str:
     _mloc = _LOC_RX.search(low)
     if _mloc:
         _lc_raw = re.sub(r"^(the|a|an)\s+", "", _mloc.group(1).strip()).strip()
-        low = (low[:_mloc.start()] + " " + low[_mloc.end():]).strip()
         _lc = _LOC_ALIAS.get(_lc_raw, _lc_raw)
+        # Guard BEFORE cutting the span: a capture that can never be a place
+        # ('near me') leaves the text intact - the old order ate 'near me'
+        # out of the sentence even though _loc_ok then rejected it.
         if _loc_ok(_lc):
+            low = (low[:_mloc.start()] + " " + low[_mloc.end():]).strip()
             qual["location"] = _lc
     # Owner GO 2026-10-06: unknown-but-plausible city ('vieanna') gets ONE
     # deterministic fuzzy correction against locations that actually exist
@@ -3417,8 +3551,22 @@ def _smart_search(hub_url: str, text: str, sender: str = "") -> str:
     for k in ("max_price", "min_price", "from", "to", "sort", "location"):
         if k in qual:
             params.append(k + "=" + urllib.parse.quote(qual[k]))
-    words = [w for w in low.replace(",", " ").split()
-             if w not in _FILLER_WORDS and w != "free" and w not in ("search", "find", "listings", "events", "show", "event", "listing")]
+    # Owner archive law 2026-09-23 reaches the chat face: a chat search is
+    # LIVE things only - the board hides past dates, so must the chat stash
+    # (prod transcript: bare fallback dumped 46 ended listings as '63 dates').
+    # Default scope from=today unless the user's own words set a window.
+    # Rot session 2026-11-27: the injected DEFAULT is tagged live_default=1
+    # - undated listings (food, services; always live) survive it, while an
+    # EXPLICIT user window (board filter, 'this weekend') stays fail-closed
+    # on undated items like the original C2 law.
+    if "from" not in qual and "to" not in qual:
+        import datetime as _dt_live
+        params.append("from=" + _dt_live.date.today().isoformat())
+        params.append("live_default=1")
+    # R11/R11b/R18 owner log 2026-11-27: frame words, contraction stems and
+    # stray single letters never become keywords ('how to pay?' used to
+    # search q=how q=pay; "what's" q=what's). One shared cut, one behavior.
+    words = _kw_cut(low.replace(",", " ").split())
     # R6: union literal terms with concept siblings ('outdoors' also searches
     # open-air/park/rooftop ... where the auto-tags live). Cap = small payloads.
     _terms = list(words[:3])
@@ -3481,7 +3629,10 @@ def _smart_search(hub_url: str, text: str, sender: str = "") -> str:
         # R5 battery 2026-09-24 broadening law: a keyword that zeroes out a
         # FILTERED search must not hide filter-matching results. Retry with
         # the filters only (they matched: `base` above) and answer from those.
-        if words and params and base:
+        # Owner log 2026-11-27: relax only filters the USER set (qual) - the
+        # automatic live-only scope must never turn a dead keyword into a
+        # whole-board dump (prod transcript: 48 junk hits, ended included).
+        if words and qual and base:
             _retry = "search"
             if free:
                 _retry += " free"
@@ -4487,6 +4638,7 @@ def handle_text(hub_url: str, text: str, sender: str = "") -> str:
     turn (owner call 2026-09-18: keep all chat messages to improve the chat).
     Depth-guarded: internal re-entries (brain_book typed re-entry, fail-open
     re-entry) do NOT double-log. Logging can never break the chat."""
+    text = unicodedata.normalize("NFKC", text or "")
     _d0 = chatlog.depth_inc()
     _t0 = time.time()
     try:
@@ -4498,6 +4650,14 @@ def handle_text(hub_url: str, text: str, sender: str = "") -> str:
         raise
     finally:
         chatlog.depth_dec()
+    # Near-me law (owner log 2026-11-27, just-enable-it): a REAL search whose own
+    # words say near me flips the chip whatever route built the query - the pivot
+    # rebuild and the rebuilt brain command drop the phrase, the original turn
+    # still owns it. Results frames only; answers never carry it.
+    if (_d0 == 0 and isinstance(reply, str) and sender.startswith("web-")
+            and reply.startswith(_G_MARK) and not reply.startswith("[[nearme]]")
+            and _NEARME_TOK_RX.search((text or "").lower())):
+        reply = "[[nearme]]" + reply + _NEARME_SEARCH_NOTE
     if _d0 == 0:
         chatlog.log_turn(sender, text, reply, (time.time() - _t0) * 1000)
     if not sender.startswith("web-"):
@@ -4960,6 +5120,92 @@ def _pivot_reply(hub_url: str, sender: str, text: str) -> str | None:
     return brain_search(hub_url, sender, act, text=text)
 
 
+# ---- Near me in chat (owner transcript 2026-11-26) -----------------------
+# 'Near me' is a BOARD FEATURE, never a place and never keywords. The prod
+# transcript died twice on it: _LOC_RX ate the 'near me' span, _loc_ok
+# rejected the capture as junk AFTER the text was already cut (empty search
+# -> whole-board dump, ended listings included), and the follow-up question
+# captured 'me enabled' as a city. These walls own every near-me shape
+# deterministically, BEFORE the brain call - the answer never varies.
+# Owner log 2026-11-27: one source for every near-me phrase, EN + DE. A phrase
+# followed by von is a PLACE phrase (in der Naehe von Wien) and stays out.
+_NEARME_TOK = (
+    r"near\s?me|nearby|near\s+by|(?:close|next)\s+to\s+me|around\s+me|in\s+my\s+area"
+    r"|in\s+meiner\s+n(?:\u00e4|ae|a)?he|in\s+der\s+n(?:\u00e4|ae|a)?he(?!\s+von)"
+    r"|(?:in|aus)\s+meiner\s+gegend|in\s+der\s+gegend(?!\s+von)|n(?:\u00e4|ae|a)?he\s+zu\s+mir"
+    r"|bei\s+mir\s+in\s+der\s+n(?:\u00e4|ae|a)?he|um\s+mich\s+herum")
+_NEARME_TOK_RX = re.compile(r"\b(?:" + _NEARME_TOK + r")\b", re.I)
+_NEARME_CMD_RX = re.compile(
+    r"^(?:please\s+)?(?:show|search|find|open|turn\s+on|enable|aktivier\w*|zeig\w*|gib\s+mir)?"
+    r"(?:\s+(?:me|things?|stuff|events?|was\s+es))?"
+    r"\s*(?:" + _NEARME_TOK + r")"
+    r"(?:\s+(?:on|an|bitte|please))?[!.,? ]*$", re.I)
+_NEARME_Q_RX = re.compile(r"\?[\s!.]*$", re.I)          # question SHAPE
+_NEARME_QWORD_RX = re.compile(
+    r"\b(?:enabled?|aktiv(?:iert|ieren)?|on|an|working|work|funktioniert|geht|ein)\b", re.I)
+_NEARME_OFF_RX = re.compile(
+    r"\b(off|aus|ausschalten|deactivate|disable|deaktivier\w*)\b", re.I)
+_NEARME_WHAT_RX = re.compile(r"^(?:what(?:'s| is|s)|how (?:does|do)|was ist|wie funk)\b", re.I)
+_NEARME_BARE_Q_RX = re.compile(
+    r"^(?:is|ist)\s+(?:near\s?me|nearme|n(?:\u00e4|ae|a)?he\s+zu\s+mir)"
+    r"\s*(?:on|an|enabled?|aktiv(?:iert)?)?\s*\??$", re.I)
+# Owner transcript 2026-11-26: the fallback copy tells people to say
+# "search all". Said, it opens the whole live board (the home reset) -
+# it must never decay into the keyword "all" (prod: 48 junk hits).
+# Never touches "show all" (stash replay) or "search all <mood>".
+_SEARCH_ALL_RX = re.compile(
+    r"(?:(?:please\s+)?(?:search|browse|open)(?:\s+all|\s+everything|\s+the\s+whole\s+board)"
+    r"|(?:bitte\s+)?(?:alles\s+(?:anzeigen|zeigen|durchsuchen)|such(?:e|en)?\s+alles|zeig(?:e)?\s+alles)"
+    r")\s*[!.,;:!?]*\s*$", re.I)
+
+_NEARME_WHAT_MSG = (
+    "Near me sorts the board by real distance from you - the \U0001F4CD chip "
+    "on the board turns it on; saying 'near me' here works too.")
+_NEARME_OFF_MSG = (
+    "Near me lives in your browser, so the \U0001F4CD chip on the board is its "
+    "off switch - tap it and near me turns off.")
+_NEARME_CMD_MSG = (
+    "[[nearme]]Asked the board to turn on near me. Your browser may ask for "
+    "your location - allow it and everything sorts nearest-first. "
+    "Say 'search <mood>' (like 'search jazz') to narrow it.")
+_NEARME_Q_MSG = (
+    "Near me lives in your browser, so I can't see its state from the chat - "
+    "the \U0001F4CD chip on the board shows it: filled = on. "
+    "Say 'near me' and I'll turn it on for you.")
+
+
+_NEARME_WHATON_RX = re.compile(r"^what(?:'s| is|s)\s+on\b", re.I)
+# Owner log 2026-11-27: what-is-on shapes are searches; account-state questions are whoami.
+_NEARME_SOON_RX = re.compile(r"\b(?:tonight|today|tomorrow|heute|morgen)\b", re.I)
+_LOGGED_IN_Q_RX = re.compile(r"\b(?:am i|bin ich)\s+(?:logged\s*in|eingeloggt|angemeldet|signed\s*in)\b", re.I)
+
+def _nearme_wall(low: str) -> str | None:
+    """Deterministic near-me tier: command shapes flip the chip via the
+    [[nearme]] marker (webchat -> payload -> the real button); question
+    shapes answer honestly without pretending to see browser state.
+    Returns the reply or None (not a near-me turn)."""
+    if not _NEARME_TOK_RX.search(low):
+        return None
+    _s = low.strip()
+    _rest = _NEARME_TOK_RX.sub(" ", low)
+    if _NEARME_CMD_RX.match(_s):
+        return _NEARME_CMD_MSG
+    if _NEARME_OFF_RX.search(low):
+        return _NEARME_OFF_MSG
+    # Owner log 2026-11-27: a near-me token riding a REAL search (what is on
+    # near me tonight? / jazz near me) is not a near-me turn - the normal
+    # search path takes it, strips the token and (web) flips the chip too.
+    if _NEARME_WHATON_RX.match(_s) or _WIN_RX.search(_rest) or (
+            _NEARME_WHAT_RX.match(_s) and _NEARME_SOON_RX.search(_rest)):
+        return None
+    if _NEARME_WHAT_RX.match(_s):
+        return _NEARME_WHAT_MSG
+    if _NEARME_Q_RX.search(_s) and _NEARME_QWORD_RX.search(low):
+        return _NEARME_Q_MSG
+    if _NEARME_BARE_Q_RX.match(_s):
+        return _NEARME_Q_MSG
+    return None
+
 def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
     """Map one incoming chat text to one reply text (pure function, testable)."""
     low = (text or "").strip().lower()
@@ -5161,8 +5407,11 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
                 return True
             if not _qshape:
                 for _cid, _kws, _cans in _caps.CANNOT:
-                    if any(k in low for k in _kws):
-                        return True
+                    # R16 boundary rule mirroring answer_for.
+                    if any(re.search(r"(?<![a-zäöüß])" + re.escape(k)
+                                     + r"(?:s|es)?(?![a-zäöüß])", low)
+                           for k in _kws):
+                         return True
             return False
         except Exception:
             return False
@@ -5181,6 +5430,21 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
     _skip_brain = (
         "|" in text
         or _fb_soc is not None            # pure-social/battery shapes: never LLM (120-input law)
+        # R15 owner log 2026-11-27 (prod: 'how to pay?' degraded into a junk
+        # keyword search, and with the LLM up it got varying prose): payment
+        # HOW-questions are money moments - deterministic truth always, the
+        # pay wall below owns the copy with or without a provider.
+        or re.search(r"\b(how (?:do|does|can|to) (?:i )?pay(?:ing)?(?: work)?"
+                     r"|where (?:do|can|should) i pay|where to pay"
+                     r"|payment (?:methods?|options?)"
+                     r"|wie (?:kann ich )?bezahl\w*|bezahlung|zahlungsart)\b",
+                     low)
+        # R19 owner log 2026-11-27: account-state questions are deterministic
+        # truth ALWAYS - the LLM cannot know session state, so any model
+        # answer here is fabrication, not wording drift ('am i logged in?'
+        # and 'who am i' used to reach mercury with the brain up).
+        or _LOGGED_IN_Q_RX.search(low)
+        or re.search(r"\bwho\s+(?:am\s+)?i\b|\bwer\s+bin\s+ich\b", low)
         or re.match(r"^(book|search|show|help|cancel|dispute|earnings|prove|payouts|signup|login|logout|login-seed|whoami|list|listings|more|next|all|fee|my-bookings|bookings|my-listings|dashboard|edit|delete|archive|unarchive|verify-|set-payout|notify|lang|email-|recover|delete-account)\b", low)
         or re.match(r"^\d[\d\s,\-]*$", low)
         # deterministic-law shapes (owner 2026-10-02): pasted bare email =
@@ -5211,6 +5475,21 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
         return ("Nothing lined up to book just yet - tell me what you are in "
                 "the mood for ('jazz tonight', 'free yoga') and I will find it, "
                 "then we book it together.")
+
+    if _SEARCH_ALL_RX.fullmatch(low):
+        _sa = nav_reply(hub_url, "home", sender)
+        if not sender.startswith("web-"):
+            _sa = _sa.replace(_NAV_TOKEN % "home", "").strip()
+        return _sa
+    # Near-me walls (owner transcript 2026-11-26): feature command and
+
+    # state question are deterministic - they own the turn even when the
+    # brain is up, and they rescue the turn when it is down.
+    _nmw = _nearme_wall(low)
+    if _nmw is not None:
+        if not sender.startswith("web-"):
+            return _nmw.replace("[[nearme]]", "").strip()
+        return _nmw
 
     if _LLM_FIRST and not _skip_brain:
         try:
@@ -5349,7 +5628,8 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
     if _ns:
         _rest = _ns_full[_ns.end():].strip().rstrip("?!. ")
         if _rest and _SEARCH_CONTENT_RX.search(_rest):
-            return _smart_search(hub_url, "search " + _rest, sender)
+            return _smart_search(hub_url, "search " + _rest
+                                 + _stash_loc_suffix(sender, _rest), sender)
     # bare-name steer (owner probe C1: 'Anna' after a pick question must never
     # become a search): a NAME-shaped turn with no booking pending and no topic
     # noun gets an honest steer to pick a match first.
@@ -5375,7 +5655,8 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
     if (_ns_full and _TOPIC_NOUN_RX.search(_ns_full)
             and not _CAP_SHIELD_RX.search(_ns_full)
             and not _BOOK_SHIELD_RX.search(_ns_full)):
-        return _smart_search(hub_url, "search " + _ns_full, sender)
+        return _smart_search(hub_url, "search " + _ns_full
+                             + _stash_loc_suffix(sender, _ns_full), sender)
 
     # --- capability questions (owner 2026-09-29: the EverList skill) -------
     # Single source of truth: capabilities.py. Deterministic answers - the
@@ -5398,7 +5679,10 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
                 # no question shape, but distinctive CANNOT triggers
                 # ('transfer my booking', 'sell my tickets', 'my dog')
                 for _cid, _kws, _ans in _caps.CANNOT:
-                    if any(k in low for k in _kws):
+                    # R16 boundary rule mirroring answer_for.
+                    if any(re.search(r"(?<![a-zäöüß])" + re.escape(k)
+                                     + r"(?:s|es)?(?![a-zäöüß])", low)
+                           for k in _kws):
                         _cap_ans = _ans
                         break
             if _cap_ans is not None:
@@ -5439,7 +5723,16 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
         return _login_seed(hub_url, sender, text.strip()[11:].strip())
     if low.startswith("login"):
         return _login(hub_url, sender, text.strip()[5:].strip())
-    if low in ("whoami", "account", "status"):
+    # Owner log 2026-11-27: am-i-logged-in questions are account questions -
+    # never a keyword search (they used to answer Nothing matched).
+    if _LOGGED_IN_Q_RX.search(low):
+        return _whoami(hub_url, sender)
+
+    if low in ("whoami", "account", "status", "who am i", "who i am",
+               "wer bin ich"):
+        # R19 owner log 2026-11-27: 'who am i' used to fall through to the
+        # dated board dump once its words died as keywords - identity
+        # questions are account questions, same law as 'am i logged in?'.
         return _whoami(hub_url, sender)
     if low == "logout":
         return _logout(sender)
@@ -5895,7 +6188,10 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
     # scope here); `_tl` is only assigned further down in the dispatch region.
     if re.search(r"\b(i (really )?want to pay|i wanna pay|i would like to pay"
                  r"|i'?d like to pay|i'?ll pay|let me pay|how (do|can) i pay"
-                 r"|where (do|can|should) i pay|where to pay|no pay button"
+                 r"|where (do|can|should) i pay|where to pay|how to pay"
+                 r"|how (do|does) paying work|payment (?:methods?|options?)"
+                 r"|wie (?:kann ich )?bezahl\w*|bezahlung|zahlungsart"
+                 r"|no pay button"
                  r"|pay(ing)? (now|directly|here|in chat|by (card|paypal)))\b", low) \
             or re.fullmatch(r"(no+[!,.:; )*-]*)?(i want to pay|i'?ll pay"
                             r"|let me pay|pay)", low):
@@ -5922,7 +6218,8 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
     # --- instant search fast path (production 2026-09-20: plain keyword
     # searches paid a multi-second LLM round-trip). Short, plain, non-question
     # searches run deterministically; conversational shapes still hit the brain.
-    _words = re.sub(r"[?!.;:,]+", " ", low).split()
+    _words = _NEARME_TOK_RX.sub(" ", re.sub(r"[?!.;:,]+", " ", low)).split()
+    # ^ the near-me phrase leaves before the keyword cut (owner log: it leaked as q=near)
     _fast_clean = " ".join(_words)
     _qwords = {"who", "what", "when", "where", "why", "how", "which", "is",
                "are", "do", "does", "did", "can", "should", "whats", "wheres"}
@@ -5931,8 +6228,7 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
             and not (_qwords & set(_words))
             and not _CONV_RX.search(low)
             and not _LISTING_HOW_RX.search(low)):
-        _kws = [w for w in _words
-                if w not in _FILLER_WORDS and w not in _FASTPATH_SKIP]
+        _kws = _kw_cut(_words, _FASTPATH_SKIP)
         if _kws and len(_kws) <= 3 and len(_words) <= 4:
             import brain as _brain_mod
             _fixed = _brain_mod._screen(" ".join(_kws))
@@ -6055,4 +6351,8 @@ def _handle_text_core(hub_url: str, text: str, sender: str = "") -> str:
     # above and recurse infinitely when the brain is unavailable (2026-09-17).
     if _fb_early is not None:
         return _fb_early
-    return _smart_search(hub_url, "search " + text.strip(), sender)
+    # Rot session 2026-11-27 (gate C1.2 forensics): conversational narrowings
+    # land here when the brain is down/rate-capped — they must keep the last
+    # search's place, same as the brain's refine merge (prod semantics).
+    return _smart_search(hub_url, "search " + text.strip()
+                         + _stash_loc_suffix(sender, text), sender)

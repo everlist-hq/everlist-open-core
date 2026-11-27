@@ -320,6 +320,9 @@ check("r4: premature confirm lists open steps instead of publishing",
 chatlib.handle_text(HUB, "cancel", _S6)
 
 _S7 = "r4b-%d" % os.getpid()
+# R9 2026-11-27: the live-only scope hides undated app seeds, so the suite
+# seeds its own dated pizza listing (family-suite law: never rely on app seeds).
+chatlib.handle_text(HUB, "list Margherita Pizza R4 | market | %s | 8.5 | Berlin | 20" % (datetime.date.today() + datetime.timedelta(days=3)).isoformat(), _S7)
 chatlib.handle_text(HUB, "search pizza", _S7)
 _r = chatlib.handle_text(HUB, "book it", _S7)
 check("r4: 'book it' resolves the single-result stash (no pronoun search)",
@@ -391,8 +394,11 @@ def _r6_titles(sender, msg):
     chatlib.handle_text(HUB, msg, sender)
     return [str(l.get("title", "")) for l in chatlib.last_results(sender)]
 
-_r6 = chatlib.handle_text(HUB, "list Riverside Rooftop Tour | workshop | 2026-10-06 | 0 | Krems | 12", "r6-tags")
+_r6 = chatlib.handle_text(HUB, "list Riverside Rooftop Tour | workshop | %s | 0 | Krems | 12" % (datetime.date.today() + datetime.timedelta(days=12)).isoformat(), "r6-tags")
 check("r6 auto-tag tip on create", "tagged it" in _r6, _r6[:90])
+# R9 2026-11-27: dated food seed for the hungry concept - the live-only
+# scope hides the undated app seeds (family law: never rely on app seeds).
+chatlib.handle_text(HUB, "list Margherita Pizza R6 | market | %s | 6.5 | Berlin | 20" % (datetime.date.today() + datetime.timedelta(days=3)).isoformat(), "r6-food-%d" % os.getpid())
 
 _t0 = time.time()
 _t = _r6_titles("r6-c1", "events outdoors")

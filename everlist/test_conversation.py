@@ -114,6 +114,7 @@ def main() -> None:
         {"vertical": "events", "title": "Open-Air Cinema: Sci-Fi Classics", "date": "2099-06-01", "location": "Vienna", "price": 9, "capacity": 20, "tags": ["outdoor", "cinema"], "description": "Classic sci-fi under the stars."},
         {"vertical": "events", "title": "Free Morning Yoga in the Park", "date": "2099-07-01", "location": "Vienna", "price": 0, "capacity": 15, "tags": ["yoga", "outdoor"], "description": "Gentle flow, all levels."},
         {"vertical": "events", "title": "Rooftop Jazz Night", "date": "2099-08-02", "location": "Vienna", "price": 12, "capacity": 40, "tags": ["jazz", "concert"], "description": "Live jazz on the roof."},
+        {"vertical": "events", "title": "Jazz Brunch at the Danube", "date": "2099-09-01", "location": "Vienna", "price": 10, "capacity": 25, "tags": ["jazz", "brunch"], "description": "Lazy Sunday jazz brunch with free-flow coffee."},
     ):
         hub_call("POST", "/listings", p, {"X-Hub-Token": ltok})
 

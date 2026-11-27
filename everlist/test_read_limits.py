@@ -84,8 +84,17 @@ def seed_listings(base, n):
     ids = []
     for i in range(n):
         st, res = None, None
+        # B7 fixture rot (chatlog session 2026-11-27): seeds were written with
+        # a hardcoded 2026-10-01 date that has since passed. The chat face is
+        # LIVE-scoped (owner archive law: a chat search never dumps ended
+        # listings - the exact prod complaint 'most of these have ended
+        # already'), so the chat leg correctly found nothing live. Seed
+        # future dates (family-suite law: never rely on rotted dates).
+        import datetime as _dt
         body = json.dumps({"vertical": "events", "title": f"B7 Bulk {i}",
-                           "category": "meetup", "date": "2026-10-01",
+                           "category": "meetup",
+                           "date": (_dt.date.today()
+                                    + _dt.timedelta(days=3 + i)).isoformat(),
                            "price": float(i), "location": f"Town {i}",
                            "capacity": 10, "source": "chat-agent"}).encode()
         rq = urllib.request.Request(base + "/listings", data=body, method="POST",

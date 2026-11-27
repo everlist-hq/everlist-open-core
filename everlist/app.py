@@ -28,6 +28,14 @@ def anon_ref():
     return "anon-" + secrets.token_hex(8)
 
 # ---- seed data: two verticals, same core ---------------------------------
+# Seed rot guard (gate session 2026-11-27): SEARCHED demo seeds must stay
+# live — the chat face is live-scoped (owner archive law 2026-09-23), so a
+# hardcoded past date makes the listing vanish from every chat search as
+# the calendar moves (evt-2 'Rooftop Jazz Night' rotted out of the gate:
+# 2026-09-12 fell behind today and jazz searches went empty). evt-1 stays
+# past ON PURPOSE — the Wave 0 past-event honesty pin needs an ended seed.
+from datetime import date as _seed_date, timedelta as _seed_td
+_SEED_EVT2 = (_seed_date.today() + _seed_td(days=14)).isoformat()
 LISTINGS = [
     {"id": "evt-1", "vertical": "events", "title": "AI Builders Meetup",
      "category": "meetup", "tags": ["ai", "tech", "networking"],
@@ -35,7 +43,7 @@ LISTINGS = [
      "capacity": 50, "registered": 0, "owner": "event-owner-agent", "source": "demo-seed"},
     {"id": "evt-2", "vertical": "events", "title": "Rooftop Jazz Night",
      "category": "concert", "tags": ["music", "jazz", "rooftop"],
-     "date": "2026-09-12", "location": "Berlin", "price": 15.0,
+     "date": _SEED_EVT2, "location": "Berlin", "price": 15.0,
      "capacity": 30, "registered": 0, "owner": "event-owner-agent", "source": "demo-seed"},
     {"id": "food-1", "vertical": "food", "title": "Margherita Pizza",
      "category": "pizzeria", "tags": ["pizza", "italian", "vegetarian"],
@@ -3920,6 +3928,13 @@ class Handler(BaseHTTPRequestHandler):
             fmin = q.get("min_price", [""])[0]
             ffrom = q.get("from", [""])[0].strip()
             fto = q.get("to", [""])[0].strip()
+            # Rot session 2026-11-27: the chat's INJECTED default live-scope
+            # tags itself live_default=1; only that tag lets UNDATED listings
+            # (always live) survive a from-window. Any other caller (board
+            # filters, explicit user windows) stays fail-closed.
+            _live_default = q.get("live_default", [""])[0].strip() == "1"
+            if q.get("live_default", [""])[0].strip() not in ("", "1"):
+                return self._json(400, {"error": "live_default must be 1"})
             fsort = q.get("sort", [""])[0].strip().lower()
             ftags_raw = q.get("tags", [""])[0].strip().lower()
             ftags = [t.strip() for t in ftags_raw.split(",") if t.strip()] if ftags_raw else []
@@ -4004,9 +4019,19 @@ class Handler(BaseHTTPRequestHandler):
                                 # location query (from_location/to_location matching).
                                 or any(floc in _loc_norm(str(v)) for _k, v in l.items()
                                        if _k.endswith("_location") and isinstance(v, str)))
-                           # C2 date range: a listing without a date cannot satisfy it
-                           and (not ffrom or str(l.get("date", "")) >= ffrom)
-                           and (not fto or bool(l.get("date")) and str(l.get("date")) <= fto)]
+                           # C2 date range (split law, rot session 2026-11-27):
+                           # the chat's INJECTED default live-scope is tagged
+                           # live_default=1 — undated listings (food, services;
+                           # always live) survive it, matching /listings parity
+                           # (from=today used to hide the Margherita from chat
+                           # 'search pizza under 10'). An EXPLICIT window set by
+                           # user words stays fail-closed: a listing without a
+                           # date cannot satisfy a named time window ('this
+                           # weekend' must not return undated food items).
+                           and (not ffrom or (not l.get("date") and _live_default)
+                                or str(l.get("date", "")) >= ffrom)
+                           and (not fto or (not l.get("date") and _live_default)
+                                or (bool(l.get("date")) and str(l.get("date")) <= fto))]
                 if frole:
                     res = [l for l in res if l.get("role", "offer") == frole]
                 if fmaxv is not None:

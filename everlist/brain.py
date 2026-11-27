@@ -445,15 +445,23 @@ def _call(user_msg: str, ctx: list, site_state: str = ""):
     msgs += [m for m in (ctx or []) if m.get("role") in ("user", "assistant")]
     msgs.append({"role": "user", "content": user_msg[:600]})
     _t0 = time.time()
+    # R17 owner log 2026-11-27: the chain needs a TOTAL wall-clock budget
+    # (prod worst case 136 s over 4 requests: 12 s per request is not a turn
+    # budget). Over budget -> stop and fail open to the deterministic tiers.
+    _budget_end = _t0 + float(os.environ.get("EVERLIST_BRAIN_TOTAL", "22"))
     for name, url, key, model in chain:
+        if time.time() >= _budget_end:
+            _perr(name, "total budget spent")
+            break
         for attempt, budget in ((1, _MAX_TOKENS), (2, _MAX_TOKENS * 2)):
+            _tmo = max(0.5, min(_TIMEOUT, _budget_end - time.time()))
             body = json.dumps({"model": model, "messages": msgs,
                                "temperature": 0.2, "max_tokens": budget}).encode()
             req = urllib.request.Request(
                 url.rstrip("/") + "/chat/completions", data=body,
                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
             try:
-                with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
+                with urllib.request.urlopen(req, timeout=_tmo) as r:
                     d = json.loads(r.read())
                 content = (d.get("choices") or [{}])[0].get("message", {}).get("content") or ""
                 if not content.strip():
