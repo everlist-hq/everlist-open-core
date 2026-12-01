@@ -55,6 +55,14 @@ LISTINGS = [
      "available": True, "owner": "green-corner-agent", "source": "demo-seed"},
 ]
 BOOKINGS = []   # booking records (pseudonymous)
+# UX-4a review fields live ON THE BOOKING (additive, optional, all .get()-safe):
+#   review_text    - buyer review text, trimmed, max 500 chars (set via /book/{id}/rate text)
+#   review_photo   - buyer review photo, SERVER-SET ONLY via POST /book/{id}/review/photo
+#                    (stored as served data URL, same law as listing image/B2; never client-settable elsewhere)
+#   review_reply   - organizer reply text (set via POST /book/{id}/reply)
+#   review_reply_at- organizer reply epoch ts
+#   review_hidden  - server-only admin flag (POST /admin/review/hide); never recomputes aggregates (S6 law)
+#   review_reported- epoch ts of owner report event (POST /book/{id}/review/report, S6 manual queue)
 SECRETS = {}    # booking id -> secret (private detail access)
 TICKETS = {}    # T5: QR tickets; token persists hub-side (door bearer-
                 # capability, not identity), re-delivered ONLY via buyer-
@@ -120,6 +128,7 @@ BRANDING_THEMES = ("dark", "light")
 BRANDING_IMG_FIELDS = ("logo_image", "hero_image")            # set ONLY via /branding/image
 BRANDING_IMG_CAPS = {"logo": ("logo_image", 90000), "hero": ("hero_image", 420000)}  # decoded bytes
 LISTING_IMG_CAP = 380000  # decoded bytes (listing photos; base64 stays under the G4 1.2M cap)
+REVIEW_PHOTO_CAP = 5000000  # decoded bytes (UX-4a review photos; base64 stays under the G4 7.5M cap)
 BRANDING_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 BRANDING_LANGS = ("de", "en")
 ACCOUNTS_CAP = int(os.environ.get("HUB_ACCOUNTS_CAP", "10000"))  # TOTAL anti-DoS cap (state.json atomically rewritten per mutation) - env-tunable, NOT per-day
@@ -4445,7 +4454,7 @@ class Handler(BaseHTTPRequestHandler):
         # G4: global request-body cap (64KB) - reject before parsing.
         # Narrow exemption: owner image uploads - /branding/image and
         # /listings/{id}/image (magic-byte sniffed, DECODED caps inside).
-        _g4 = 1200000 if (path == "/branding/image" or (path.startswith("/listings/") and path.endswith("/image"))) else 65536
+        _g4 = 7500000 if (path == "/branding/image" or (path.startswith("/listings/") and path.endswith("/image")) or (path.startswith("/book/") and path.endswith("/review/photo"))) else 65536
         if int(self.headers.get("Content-Length", 0)) > _g4:
             return self._json(413, {"error": "request body too large (max %d bytes)" % _g4})
         try:
@@ -6798,6 +6807,13 @@ class Handler(BaseHTTPRequestHandler):
             val = data.get("rating")
             if isinstance(val, bool) or not isinstance(val, int) or not (1 <= val <= 5):
                 return self._json(400, {"error": "rating must be an integer in [1, 5]"})
+            # UX-4a: optional review text, validated BEFORE the LOCK block
+            _rtext = data.get("text")
+            if _rtext is not None and not isinstance(_rtext, str):
+                return self._json(400, {"error": "text must be a string"})
+            _rtext = _rtext.strip() if isinstance(_rtext, str) else ""
+            if len(_rtext) > 500:
+                return self._json(400, {"error": "review text too long (max 500 chars)"})
             with LOCK:
                 b = next((x for x in BOOKINGS if x["id"] == bid), None)
                 if not b: return self._json(404, {"error": "no booking"})
@@ -6829,6 +6845,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(403, {"error": "self-review rejected: payment came from the merchant's own receive address"})
                 b["rating"] = val
                 b["rated_at"] = time.time()  # S6-L4: burst detection (server-only)
+                if _rtext:  # UX-4a: review text stored inside the same LOCK block
+                    b["review_text"] = _rtext
                 if lst is not None:
                     if free:  # S6-L2: free bookings feed a separate feedback channel, never the paid aggregate
                         lst["free_rating_sum"] = lst.get("free_rating_sum", 0) + val
@@ -6845,7 +6863,63 @@ class Handler(BaseHTTPRequestHandler):
             agg = _agg_text(lst) if lst is not None else ""
             return self._json(200, {"ok": True, "id": bid, "rating": val,
                 "channel": "free-feedback" if free else "paid", "aggregate": agg,
+                "has_text": bool(_rtext),
                 "note": "public ledger untouched - ratings carry no ledger entries and no new identity data"})
+        if path.startswith("/book/") and path.endswith("/review/photo"):
+            # UX-4a: buyer review photo. Auth/gates mirror the rate handler
+            # (buyer-only book token, settlement-gated, requires an existing
+            # rating); image hygiene mirrors /listings/{id}/image (magic-byte
+            # sniff, SVG refused, DECODED cap). Stored server-side as a data
+            # URL on the booking - upload-only law, like listing images (B2).
+            with LOCK:
+                if not _auth_allow("rate", _source_of(self)):
+                    return self._json(429, {"error": "rating rate limit reached for your source, retry later"})
+            bid = path.split("/")[2]
+            cred = self.headers.get("X-Hub-Token", "")
+            if not cred:
+                return self._json(401, {"error": "missing X-Hub-Token",
+                    "hint": "send your book token (POST /access acts=['book'], or account login) as X-Hub-Token"})
+            p, err = hublib.verify_token(BOOKING_KEY, cred, "book", single_use=False)
+            if p:
+                p, err = _gen_check(p)  # B1: revoked accounts cannot attach photos
+            if not p:
+                return self._json(403, {"error": err or "token not valid for review photo"})
+            me = p["sub"]
+            du = str(data.get("data_url", ""))
+            m = re.match(r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$", du)
+            if not m:
+                return self._json(400, {"error": "data_url must be data:image/png|jpeg|webp;base64,... (SVG refused)"})
+            try:
+                blob = base64.b64decode(m.group(2), validate=True)
+            except (binascii.Error, ValueError):
+                return self._json(400, {"error": "data_url base64 malformed"})
+            if len(blob) > REVIEW_PHOTO_CAP:
+                return self._json(400, {"error": "review photo too large: %d bytes (max %d)" % (len(blob), REVIEW_PHOTO_CAP)})
+            PNGSIG = bytes([0x89]) + b"PNG" + bytes([0x0d, 0x0a, 0x1a, 0x0a])
+            JPEGSIG = bytes([0xff, 0xd8, 0xff])
+            if blob[:8] == PNGSIG:
+                mime = "image/png"
+            elif blob[:3] == JPEGSIG:
+                mime = "image/jpeg"
+            elif blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+                mime = "image/webp"
+            else:
+                return self._json(400, {"error": "file content is not PNG/JPEG/WebP (magic-byte sniff failed)"})
+            with LOCK:
+                b = next((x for x in BOOKINGS if x["id"] == bid), None)
+                if not b:
+                    return self._json(404, {"error": "no booking"})
+                if b.get("booked_by") != me:  # buyer-only, like rating
+                    return self._json(403, {"error": "only the booking's buyer may attach a review photo"})
+                if b["escrow"] not in ("RELEASED", "WAIVED", "DIRECT"):
+                    return self._json(409, {"error": f"review photos open after settlement (escrow is {b['escrow']})"})
+                if "rating" not in b:  # photo attaches to an EXISTING review
+                    return self._json(409, {"error": "rate the booking before attaching a photo"})
+                b["review_photo"] = "data:" + mime + ";base64," + m.group(2)
+                _persist_locked()
+            return self._json(200, {"ok": True, "id": bid, "photo": b["review_photo"],
+                "bytes": len(blob), "mime": mime,
+                "note": "review photo stored on the booking - re-upload replaces"})
         if path == "/admin/tokens":
             # H5: admin-key brute-force backstop (shared 'admin' kind with vouch)
             with LOCK:
@@ -7127,7 +7201,7 @@ class Handler(BaseHTTPRequestHandler):
         # destroyed (bookers keep escrow resolution; owner can no longer be
         # relinked because the account is gone).
         path = urlparse(self.path).path
-        _g4 = 1200000 if (path == "/branding/image" or (path.startswith("/listings/") and path.endswith("/image"))) else 65536  # G4; exemption: owner image uploads
+        _g4 = 7500000 if (path == "/branding/image" or (path.startswith("/listings/") and path.endswith("/image")) or (path.startswith("/book/") and path.endswith("/review/photo"))) else 65536  # G4; exemption: owner image uploads + buyer review photos (UX-4a)
         if int(self.headers.get("Content-Length", 0)) > _g4:
             return self._json(413, {"error": "request body too large (max %d bytes)" % _g4})
         try:
