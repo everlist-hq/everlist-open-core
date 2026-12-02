@@ -172,6 +172,8 @@ AUTH_LIMITS = {"signup": (30, 3600), "login": (120, 60), "rotate": (10, 3600),
                  # endpoints - pre-auth, so brute-forceable secrets count
                  "payout": (int(os.environ.get("HUB_LIMIT_PAYOUT", "20")), 3600),
                  "rate": (int(os.environ.get("HUB_LIMIT_RATE", "30")), 60),
+                 # UX-4a: organizer review replies + owner reports (per source)
+                 "reply": (int(os.environ.get("HUB_LIMIT_REPLY", "30")), 60),
                  # TRACK E: checkout session create + pay/verify walls (per source)
                  "checkout": (int(os.environ.get("HUB_LIMIT_CHECKOUT", "30")), 3600),
                  "checkout_pay": (int(os.environ.get("HUB_LIMIT_CHECKOUT_PAY", "20")), 3600)}
@@ -573,6 +575,9 @@ def _auth_allow(kind, src="global"):
 POW_DIFFICULTY = {  # leading zero BITS; env-tunable (B2: tests lower it; ops can raise it)
     "signup": int(os.environ.get("HUB_POW_SIGNUP_BITS", "18")),
     "recover": int(os.environ.get("HUB_POW_RECOVER_BITS", "16")),
+    # R1 (2026-12-01): anonymous /access bootstrap gate (flag HUB_ACCESS_POW,
+    # default OFF). Cheaper than signup - the chat mints on nearly every flow.
+    "access": int(os.environ.get("HUB_POW_ACCESS_BITS", "16")),
 }  # ~0.3s / ~0.07s client CPU per solution at defaults
 POW_CHALLENGES = {}  # challenge -> {exp, kind, used} ; single-use, TTL 10 min
 POW_CAP = 100_000
@@ -1905,6 +1910,35 @@ _SCHEMAS = {
             "sla": {"type": "string"}, "changelog": {"type": "string"}, "note": {"type": "string"},
         },
     },
+    "ReviewList": {
+        "type": "object",
+        "description": "GET /listings/{id}/reviews 200 (UX-4a): public, pseudonymous review list. Entries carry a deterministic anon ref (sha256 of the booking id, first 8 hex chars) - NEVER the buyer principal or any payment identity. Free-class reviews appear ONLY in free (S6-L2); paid entries carry their amount weight (capped 1..50). Hidden (admin) entries are excluded.",
+        "required": ["ok", "listing_id", "paid", "free", "totals"],
+        "properties": {
+            "ok": {"type": "boolean"},
+            "listing_id": {"type": "string"},
+            "paid": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewEntry"}},
+            "free": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewEntry"}},
+            "totals": {"type": "object", "required": ["paid_count", "free_count"],
+                       "properties": {"paid_count": {"type": "integer"}, "free_count": {"type": "integer"}}},
+            "note": {"type": "string", "description": "present only when the listing has no reviews yet ('no reviews yet')"},
+        },
+    },
+    "ReviewEntry": {
+        "type": "object",
+        "description": "One public review entry (UX-4a). text/photo/reply/reply_at are omitted when absent; weight appears on paid entries only.",
+        "required": ["ref", "rating", "rated_at"],
+        "properties": {
+            "ref": {"type": "string", "pattern": "^anon-[0-9a-f]{8}$", "description": "deterministic pseudonymous ref, never the buyer principal"},
+            "rating": {"type": "integer", "minimum": 1, "maximum": 5},
+            "rated_at": {"type": "number"},
+            "text": {"type": "string", "maxLength": 500},
+            "photo": {"type": "string", "description": "server-set data URL (same law as listing images)"},
+            "reply": {"type": "string", "maxLength": 500},
+            "reply_at": {"type": "number"},
+            "weight": {"type": "number", "minimum": 1, "maximum": 50, "description": "paid entries only"},
+        },
+    },
 }
 
 
@@ -1912,12 +1946,14 @@ def _openapi_spec():
     """H13: OpenAPI 3.1 contract, built from the VERIFIED route inventory.
     test_h13_openapi.py proves every documented path+method is really handled
     (never the generic 404 catch-all) — the spec cannot lie about a route."""
-    def op(summary, tag, sec=None, note=None):
+    def op(summary, tag, sec=None, note=None, responses=None):
         o = {"summary": summary, "tags": [tag]}
         if sec:
             o["security"] = sec
         if note:
             o["description"] = note
+        if responses:
+            o["responses"] = {str(code): {"description": desc} for code, desc in responses.items()}
         return o
     tok = [{"X-Hub-Token": []}]
     spec = {
@@ -2023,15 +2059,25 @@ def _openapi_spec():
                                         note="pilot hub surface for the on-chain batchRelease2 circuit; per-booking walls all applied")},
             "/book/{id}/transfer": {"post": op("Buyer transfers booking to a new attendee name (pre-fulfillment; rotates secret + cancel token)", "bookings", sec=tok)},
             "/book/{id}/rate": {"post": op("Buyer rates a settled booking 1-5 (once)", "bookings", sec=tok,
-                                note="buyer's own book token; escrow must be RELEASED, WAIVED or DIRECT (instant = settled at booking); free (amount 0; channel set by economic value, not the mutable escrow label - run #5) ratings go to a separate free-feedback channel, paid aggregates are amount-weighted, self-reviews rejected (S6); ledger untouched")},
+                                note="buyer's own book token; escrow must be RELEASED, WAIVED or DIRECT (instant = settled at booking); free (amount 0; channel set by economic value, not the mutable escrow label - run #5) ratings go to a separate free-feedback channel, paid aggregates are amount-weighted, self-reviews rejected (S6); optional text (string, trimmed, max 500 chars) adds a review text; ledger untouched", responses={"409": "already rated, or not settled (escrow still HELD/REFUNDED)", "403": "not the booking's buyer, or self-review rejected (S6)"})},
+            "/book/{id}/review/photo": {"post": op("Attach a review photo to an existing rating (buyer, settlement-gated)", "bookings", sec=tok,
+                                note="buyer's own book token; requires an existing rating (409 otherwise); body {data_url: data:image/png|jpeg|webp;base64,...}; SVG refused; decoded cap 5MB; stored server-side on the booking (upload-only law); re-upload replaces", responses={"409": "no rating yet, or not settled", "400": "malformed data_url, wrong image type, or over cap"})},
+            "/book/{id}/reply": {"post": op("Organizer reply to a review (UX-4a)", "bookings", sec=tok,
+                                note="owning acct- token, or list token + manage_code (same first-match law as /listings/{id}/image); body {text} 1..500 chars after trim; requires an existing rating (409); sets/updates review_reply + review_reply_at on the booking", responses={"403": "not the listing owner / invalid manage_code", "409": "the booking has no rating yet"})},
+            "/book/{id}/review/report": {"post": op("Listing owner reports a review (S6 manual queue)", "bookings", sec=tok,
+                                note="same owner auth as /reply; optional {reason} max 200 chars; appends an owner_report event to the listing review_flags - detection only, NO auto-hide, NO auto-delete; idempotent per booking", responses={"409": "the booking has no rating yet", "403": "not the listing owner / invalid manage_code"})},
+            "/listings/{id}/reviews": {"get": op("Public review list (UX-4a)", "listings",
+                                note="pseudonymous entries: ref = anon-<sha256(booking_id)[:8]> - NEVER the buyer principal or payment identity; paid entries carry weight (amount-weighted, capped 1..50) sorted by weight desc then rated_at desc; free-class reviews appear ONLY in free (S6-L2), sorted by rated_at desc; hidden (admin) entries excluded; ?limit= (default 20, cap 50) & offset=; empty listing returns {note: no reviews yet}")},
+            "/admin/review/hide": {"post": op("Admin hide/unhide a review (UX-4a)", "admin",
+                                note="admin key required; body {booking_id, hide: true|false}; sets/clears review_hidden on the booking; the public reviews list excludes hidden entries; stored aggregates are NEVER recomputed (S6 law)", responses={"404": "unknown booking"})},
             "/admin/sync-escrow": {"post": op("Mirror sync: pull chain escrow state into the hub (admin)", "admin",
                                               note="X-Admin-Key required; chain is source of truth; downward overwrites refused (C7)")},
             "/admin/sync-escrow-evm": {"post": op("E9 mirror sync: pull Arbitrum Sepolia escrow state into the hub (admin, rail arbsep-escrow)", "admin",
                                               note="X-Admin-Key required; reads ONLY the pinned contract (HUB_EVM_ESCROW_ADDRESS, dual-source struct+event); chain wins, forward-only, finals frozen; ledger entries carry no amount")},
             "/mcp": {"post": op("Model Context Protocol endpoint (JSON-RPC 2.0): initialize / tools/list / tools/call over the 21 hub tools (12 everlist_* incl. the full booking lifecycle + storefront contract family)", "discovery",
                                 note="thin adapter onto this same REST contract; auth = X-Hub-Token header only (a token in tool arguments is ignored - MCP-ARGS law)")},
-            "/access": {"post": op("Bootstrap tokens for an agent identity (interim open)", "accounts",
-                                  note="acct- principals refused; accounts use /accounts/login")},
+            "/access": {"post": op("Bootstrap tokens for an agent identity (interim open; PoW-gated when HUB_ACCESS_POW=1)", "accounts",
+                                  note="acct- principals refused; accounts use /accounts/login. HUB_ACCESS_POW (default OFF): when ON the anonymous caller POSTs pow={challenge, nonce} solved from GET /auth/challenge?kind=access (default 16 bits, HUB_POW_ACCESS_BITS); 403 {error, hint} on missing/invalid/expired/reused/insufficient pow; account login (/accounts/login) is never PoW-gated. Body: {agent, acts?, ttl?, pow?}.")},
             "/accounts/signup": {"post": op("Create account (PoW-gated; keypair or legacy code)", "accounts")},
             "/accounts/login": {"post": op("Login (ed25519 challenge-response or legacy code)", "accounts")},
             "/accounts/vouch": {"post": op("Operator vouches for a human (pilot-era)", "accounts")},
@@ -2067,7 +2113,7 @@ def _openapi_spec():
             "/registry": {"get": op("Open hub registry (self-listed)", "registry")},
             "/challenge": {"get": op("Registry ownership proof (echo nonce)", "registry")},
             "/auth/challenge": {"get": op("Signup PoW / login challenges", "accounts",
-                                         note="?kind=signup | ?kind=login&pubkey=<64hex>")},
+                                         note="?kind=signup | ?kind=recover | ?kind=access (required when HUB_ACCESS_POW=1) | ?kind=login&pubkey=<64hex>")},
             "/admin/tokens": {"post": op("Operator: mint action tokens (admin key)", "admin")},
             "/admin/sponsor": {"post": op("Sponsor a listing (admin): labeled, capped placement — organic order is never for sale", "admin", sec=tok,
                                   note="body {listing_id, days 1..60}; sponsored listing appears LAST per results page with sponsored=true; grant is admin-only")},
@@ -3378,7 +3424,7 @@ class Handler(BaseHTTPRequestHandler):
             kind=login&pubkey=<hex> -> single-use ed25519 login challenge"""
             q = parse_qs(u.query)
             kind = q.get("kind", [""])[0]
-            if kind in ("signup", "recover"):
+            if kind in ("signup", "recover", "access"):
                 with LOCK:
                     # RTF1: same per-source backstop discipline as every other
                     # auth kind — challenge minting is no longer free
@@ -3888,9 +3934,10 @@ class Handler(BaseHTTPRequestHandler):
             if _quota_note:
                 _body["merchant_quota"] = _quota_note
             return self._json(200, _body)
-        if u.path.startswith("/listings/"):
+        if u.path.startswith("/listings/") and not u.path.endswith("/reviews"):
             # H9: single-listing fetch, full rich record. Unknown -> 404;
             # archived -> 410 Gone (exists, not publicly available).
+            # (UX-4a: /reviews has its own public route below.)
             if not _read_gate(self):
                 return self._json(429, {"error": "too many read requests — slow down (retry shortly)"})
             lid = u.path[len("/listings/"):]
@@ -3919,6 +3966,67 @@ class Handler(BaseHTTPRequestHandler):
             if l.get("archived"):
                 return self._json(410, {"error": f"listing {lid} archived — its owner can unarchive it"})
             return self._json(200, _pub_listing(l))
+        if u.path.startswith("/listings/") and u.path.endswith("/reviews"):
+            # UX-4a: public review list. Reads live ON THE BOOKINGS (additive
+            # review_* fields); the anon-ref law applies end-to-end: entries
+            # carry a deterministic pseudonymous ref (sha256(booking_id)[:8]),
+            # NEVER the buyer principal, booked_by or any payment identity.
+            # Hidden (review_hidden) entries are excluded; free-class reviews
+            # appear ONLY in the free channel, never merged into paid (S6-L2).
+            if not _read_gate(self):
+                return self._json(429, {"error": "too many read requests — slow down (retry shortly)"})
+            lid = u.path[len("/listings/"):-len("/reviews")]
+            q = parse_qs(u.query)
+            try:
+                limit = int(q.get("limit", ["20"])[0])
+            except ValueError:
+                limit = 20
+            limit = max(1, min(50, limit))
+            try:
+                offset = max(0, int(q.get("offset", ["0"])[0]))
+            except ValueError:
+                offset = 0
+            with LOCK:
+                l = next((x for x in LISTINGS if x["id"] == lid), None)
+                if not l:
+                    return self._json(404, {"error": f"no listing {lid}"})
+                if l.get("archived"):
+                    return self._json(410, {"error": f"listing {lid} archived — its owner can unarchive it"})
+                if l.get("visibility") == "private":
+                    # P2 parity: private deals get the same answer as unknown.
+                    return self._json(404, {"error": f"no listing {lid}"})
+                _mine = [b for b in BOOKINGS if b.get("listing_id") == lid
+                         and isinstance(b.get("rating"), int)
+                         and not b.get("review_hidden")]
+                paid, free = [], []
+                for b in _mine:
+                    try:
+                        _bamt = float(b.get("amount", 0) or 0)
+                    except (TypeError, ValueError):
+                        _bamt = 0.0
+                    ref = "anon-" + hashlib.sha256(str(b["id"]).encode()).hexdigest()[:8]
+                    e = {"ref": ref, "rating": b["rating"], "rated_at": b.get("rated_at")}
+                    if b.get("review_text"):
+                        e["text"] = b["review_text"]
+                    if b.get("review_photo"):
+                        e["photo"] = b["review_photo"]
+                    if b.get("review_reply"):
+                        e["reply"] = b["review_reply"]
+                        e["reply_at"] = b.get("review_reply_at")
+                    if _bamt == 0.0:  # S6-L2: channel by economic value, not the escrow label
+                        free.append(e)
+                    else:
+                        e["weight"] = _review_weight(b)
+                        paid.append(e)
+            paid.sort(key=lambda x: (-x["weight"], -(x.get("rated_at") or 0)))
+            free.sort(key=lambda x: -(x.get("rated_at") or 0))
+            _tot = {"paid_count": len(paid), "free_count": len(free)}
+            paid = paid[offset:offset + limit]
+            free = free[offset:offset + limit]
+            out = {"ok": True, "listing_id": lid, "paid": paid, "free": free, "totals": _tot}
+            if not _tot["paid_count"] and not _tot["free_count"]:
+                out["note"] = "no reviews yet"
+            return self._json(200, out)
         if u.path == "/search":
             """Faceted search: q (FTS5 full-text) + structured filters.
             All filters AND-combined; agents can discover vocab via /verticals."""
@@ -4500,6 +4608,17 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if not _auth_allow("access", _source_of(self)):
                     return self._json(429, {"error": "access rate limit reached for your source, retry later"})
+                # R1 (2026-12-01): flag-gated PoW on anonymous bootstrap. DEFAULT
+                # OFF (HUB_ACCESS_POW unset/0 = open bootstrap, unchanged). When
+                # ON: caller must burn a solved "access" challenge BEFORE minting
+                # (_pow_spend caller-holds-LOCK law: this sits inside LOCK).
+                # Account holders are NOT affected - they mint via
+                # /accounts/login (ed25519 / legacy code), never via /access.
+                if os.environ.get("HUB_ACCESS_POW", "0") == "1":
+                    pw = _pow_spend("access", data.get("pow"))
+                    if pw:
+                        return self._json(403, {"error": pw,
+                            "hint": "GET /auth/challenge?kind=access, solve, POST pow={challenge, nonce}"})
             # I2 interim bootstrap: open issuance PRE-personhood (documented; replaced by Midnight A2)
             agent = str(data.get("agent", "")).strip()
             if not agent or len(agent) > 128:
@@ -4520,7 +4639,10 @@ class Handler(BaseHTTPRequestHandler):
             ttl = min(max(int(data.get("ttl", 3600)), 60), 24*3600)
             toks = {a: hublib.mint_token(BOOKING_KEY, a, agent, ttl=ttl) for a in acts}
             return self._json(201, {"agent": agent, "tokens": toks, "ttl": ttl,
-                "note": "interim open bootstrap (pre-personhood): anyone may obtain book/list tokens today; production identity = Midnight zk-personhood (A2)",
+                "note": ("interim open bootstrap (pre-personhood): production identity = Midnight zk-personhood (A2); "
+                         + ("anonymous minting is PoW-gated: solve GET /auth/challenge?kind=access first."
+                            if os.environ.get("HUB_ACCESS_POW", "0") == "1" else
+                            "anyone may obtain book/list tokens today (open bootstrap; PoW gate available via HUB_ACCESS_POW=1).")),
                 "usage": "send as X-Hub-Token header on POST /book, POST /listings, GET /bookings"})
 
         # ---------------- TRACK E: embeddable checkout (E2/E3) ----------------
@@ -6920,6 +7042,101 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "id": bid, "photo": b["review_photo"],
                 "bytes": len(blob), "mime": mime,
                 "note": "review photo stored on the booking - re-upload replaces"})
+        if path.startswith("/book/") and path.endswith("/reply"):
+            # UX-4a: organizer reply to a review. Auth mirrors the /manage
+            # first-match law (owning acct- token, OR list token +
+            # manage_code); the reply lives on the booking, the LISTING must
+            # belong to the caller (403 otherwise). Never touches S6 logic.
+            bid = path.split("/")[2]
+            cred = self.headers.get("X-Hub-Token", "")
+            p, err = hublib.verify_token(BOOKING_KEY, cred, "list", single_use=False) if cred \
+                else (None, "missing X-Hub-Token")
+            if p:
+                p, err = _gen_check(p)  # B1: stale tokens never prove identity
+            if not p:
+                return self._json(401, {"error": err or "missing X-Hub-Token",
+                    "hint": "login via POST /accounts/login as the owning account, or send a list token + manage_code"})
+            principal = p["sub"]
+            _rtext = data.get("text")
+            if not isinstance(_rtext, str):
+                return self._json(400, {"error": "text must be a string (1..500 chars after trim)"})
+            _rtext = _rtext.strip()
+            if not (1 <= len(_rtext) <= 500):
+                return self._json(400, {"error": "text must be 1..500 chars after trim"})
+            with LOCK:
+                if not _auth_allow("reply", _source_of(self)):
+                    return self._json(429, {"error": "reply rate limit reached for your source, retry later"})
+                b = next((x for x in BOOKINGS if x["id"] == bid), None)
+                if not b:
+                    return self._json(404, {"error": "no booking"})
+                lst = next((x for x in LISTINGS if x["id"] == b.get("listing_id")), None)
+                if lst is None:
+                    return self._json(404, {"error": "no booking"})
+                is_owner = principal.startswith("acct-") and principal == lst.get("owner")
+                if not is_owner:
+                    code = str(data.get("manage_code", "")).strip()
+                    if not code or not hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(),
+                                                           str(lst.get("manage_code_hash", ""))):
+                        return self._json(403, {"error": "invalid manage_code for this listing (or login as the owning account)"})
+                if "rating" not in b:  # reply attaches to an EXISTING review
+                    return self._json(409, {"error": "the booking has no rating to reply to"})
+                b["review_reply"] = _rtext
+                b["review_reply_at"] = time.time()
+                _persist_locked()
+            return self._json(200, {"ok": True, "id": bid, "reply": _rtext,
+                "reply_at": b["review_reply_at"],
+                "note": "reply stored on the booking - re-reply updates the review reply"})
+        if path.startswith("/book/") and path.endswith("/review/report"):
+            # UX-4a: listing-owner report of a review. Detection-only: the
+            # event is appended to the listing's review_flags (S6 manual
+            # queue) - NO auto-hide, NO auto-delete. Idempotent per booking.
+            bid = path.split("/")[2]
+            cred = self.headers.get("X-Hub-Token", "")
+            p, err = hublib.verify_token(BOOKING_KEY, cred, "list", single_use=False) if cred \
+                else (None, "missing X-Hub-Token")
+            if p:
+                p, err = _gen_check(p)  # B1
+            if not p:
+                return self._json(401, {"error": err or "missing X-Hub-Token",
+                    "hint": "login via POST /accounts/login as the owning account, or send a list token + manage_code"})
+            principal = p["sub"]
+            _reason = data.get("reason")
+            if _reason is not None:
+                if not isinstance(_reason, str):
+                    return self._json(400, {"error": "reason must be a string (max 200 chars)"})
+                _reason = _reason.strip()
+                if len(_reason) > 200:
+                    return self._json(400, {"error": "reason too long (max 200 chars)"})
+            with LOCK:
+                if not _auth_allow("reply", _source_of(self)):
+                    return self._json(429, {"error": "report rate limit reached for your source, retry later"})
+                b = next((x for x in BOOKINGS if x["id"] == bid), None)
+                if not b:
+                    return self._json(404, {"error": "no booking"})
+                lst = next((x for x in LISTINGS if x["id"] == b.get("listing_id")), None)
+                if lst is None:
+                    return self._json(404, {"error": "no booking"})
+                is_owner = principal.startswith("acct-") and principal == lst.get("owner")
+                if not is_owner:
+                    code = str(data.get("manage_code", "")).strip()
+                    if not code or not hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(),
+                                                           str(lst.get("manage_code_hash", ""))):
+                        return self._json(403, {"error": "invalid manage_code for this listing (or login as the owning account)"})
+                if not isinstance(b.get("rating"), int):
+                    return self._json(409, {"error": "the booking has no rating to report"})
+                flags = lst.setdefault("review_flags", [])
+                if any(e.get("kind") == "owner_report" and e.get("booking_id") == bid for e in flags):
+                    return self._json(200, {"ok": True, "id": bid, "reported": True,
+                        "note": "already reported - idempotent per booking"})
+                evt = {"ts": time.time(), "kind": "owner_report", "booking_id": bid}
+                if _reason:
+                    evt["reason"] = _reason
+                flags.append(evt)
+                del flags[:-100]  # bounded, like _s6_flag_review
+                b["review_reported"] = time.time()
+                _persist_locked()
+            return self._json(200, {"ok": True, "id": bid, "reported": True,
+                "note": "detection-only: appended to the S6 manual review queue, nothing is auto-hidden"})
         if path == "/admin/tokens":
             # H5: admin-key brute-force backstop (shared 'admin' kind with vouch)
             with LOCK:
@@ -6969,6 +7186,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "id": _slid,
                 "sponsored_until": time.strftime("%Y-%m-%d", time.gmtime(_sl["_sponsor"]["until_ts"])),
                 "law": "organic order untouched; sponsored listing appears LAST per results page, labeled sponsored=true"})
+        if path == "/admin/review/hide":
+            # UX-4a: admin hide/unhide of a single review. The flag lives on
+            # the booking (review_hidden); the public reviews list excludes
+            # hidden entries. S6 law: stored aggregates are NEVER recomputed
+            # here - sum correction is an owner call, out of scope.
+            with LOCK:
+                if not _auth_allow("admin", _source_of(self)):
+                    return self._json(429, {"error": "admin rate limit reached for your source, retry later"})
+            cred = self.headers.get("X-Hub-Token", "")
+            if not hmac.compare_digest(cred, ADMIN_KEY):
+                return self._json(403, {"error": "invalid admin key"})
+            _bid = str(data.get("booking_id", "")).strip()
+            _hide = data.get("hide")
+            if not _bid:
+                return self._json(400, {"error": "booking_id required"})
+            if not isinstance(_hide, bool):
+                return self._json(400, {"error": "hide must be true or false"})
+            with LOCK:
+                _rb = next((x for x in BOOKINGS if x["id"] == _bid), None)
+                if not _rb:
+                    return self._json(404, {"error": f"no booking {_bid}"})
+                if _hide:
+                    _rb["review_hidden"] = True
+                    _rb["review_hidden_at"] = time.time()
+                else:
+                    _rb.pop("review_hidden", None)
+                    _rb.pop("review_hidden_at", None)
+                _persist_locked()
+            return self._json(200, {"ok": True, "booking_id": _bid, "hidden": _hide,
+                "note": "aggregates untouched (S6 law) - only the public list visibility flips"})
         if path == "/admin/digest/send":
             # Weekly organizer digest (Phase B follow-up, owner-approved polish
             # batch 2026-09-18). Admin-gated; body: {weeks: N (default 1),

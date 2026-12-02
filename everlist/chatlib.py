@@ -64,6 +64,24 @@ def _hub_post(hub_url: str, path: str, payload: dict, token: str | None = None) 
             return e.code, {"error": f"hub rejected the request (HTTP {e.code})"}
 
 
+
+def _access(hub_url: str, payload: dict) -> tuple[int, dict]:
+    """R1 (2026-12-01): POST /access with transparent PoW handling.
+    Flag OFF (hub default): single POST, byte-identical to the old inline
+    _hub_post calls, zero extra requests. Flag ON: a 403 whose error names
+    the pow gate triggers ONE fetch+solve (_pow_solve "access") and ONE
+    retry with pow attached. Returns the final (status, body) tuple exactly
+    like _hub_post."""
+    code, body = _hub_post(hub_url, "/access", payload)
+    if code != 403 or "pow" not in str(body.get("error", "")):
+        return code, body
+    pow_ = _pow_solve(hub_url, "access")
+    if not pow_:
+        return code, body  # challenge endpoint unreachable: surface the real 403
+    retry = dict(payload)
+    retry["pow"] = pow_
+    return _hub_post(hub_url, "/access", retry)
+
 def _hub_get_claim(hub_url: str, path: str, claim: str):
     """P2: GET with a private-deal claim code (X-Claim-Code header)."""
     req = urllib.request.Request(hub_url.rstrip("/") + path,
@@ -261,7 +279,7 @@ def _dispute_booking(hub_url: str, sender: str, arg: str) -> str:
         tok = (s or {}).get("tokens", {}).get("book") or (s or {}).get("tokens", {}).get("list")
     if not tok:
         try:
-            acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["book"]})
+            acc = _access(hub_url, {"agent": sender, "acts": ["book"]})
             tok = acc[1].get("tokens", {}).get("book")
         except Exception:
             pass
@@ -446,7 +464,7 @@ def _booking_status(hub_url: str, sender: str, arg: str) -> str:
     if not token:
         # anonymous chat: this chat's agent address IS its principal — re-mint
         try:
-            acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["book"]})
+            acc = _access(hub_url, {"agent": sender, "acts": ["book"]})
             token = acc[1].get("tokens", {}).get("book")
             note = "(acting as this chat's agent identity) "
         except Exception:
@@ -1397,7 +1415,7 @@ def _import_listing(hub_url: str, sender: str, arg: str, in_wizard: bool = False
         return "That link is too long (max 2048 characters)."
     try:
         # A6 lesson: /access answers 200 or 201 — ignore the code, read tokens.
-        _, acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["list"]})
+        _, acc = _access(hub_url, {"agent": sender, "acts": ["list"]})
         token = acc["tokens"]["list"]
         code, res = _hub_post(hub_url, "/listing/draft", {"url": url}, token=token)
     except Exception:
@@ -2174,7 +2192,7 @@ def _create_deal(hub_url: str, sender: str, text: str) -> str:
         if sess:
             token = sess["tokens"]["list"]
         else:
-            _, acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["list"]})
+            _, acc = _access(hub_url, {"agent": sender, "acts": ["list"]})
             token = acc["tokens"]["list"]
         status, res = _hub_post(hub_url, "/listings", payload, token=token)
     except Exception:
@@ -2518,7 +2536,7 @@ def _create_listing(hub_url: str, sender: str, text: str) -> str:
         if sess:
             token = sess["tokens"]["list"]   # sub=acct-<id>: listing owned by the ACCOUNT
         else:
-            _, acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["list"]})
+            _, acc = _access(hub_url, {"agent": sender, "acts": ["list"]})
             token = acc["tokens"]["list"]
         status, res = _hub_post(hub_url, "/listings", payload, token=token)
     except Exception:
@@ -2604,7 +2622,7 @@ def _create_seek(hub_url: str, sender: str, text: str) -> str:
     if sess and (sess.get("tokens") or {}).get("list"):
         token = sess["tokens"]["list"]
     else:
-        _, acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["list"]})
+        _, acc = _access(hub_url, {"agent": sender, "acts": ["list"]})
         token = acc["tokens"]["list"]
     status, res = _hub_post(hub_url, "/listings", payload, token=token)
     if status == 201:
@@ -2664,7 +2682,7 @@ def _owned_listing(hub_url: str, sender: str, body: str, action: str) -> str:
             if not token:
                 return "Session expired — 'login <account_code>' again, or use your manage code."
         else:
-            _, acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["list"]})
+            _, acc = _access(hub_url, {"agent": sender, "acts": ["list"]})
             token = acc["tokens"]["list"]
         status, res = _hub_post(hub_url, f"/listings/{urllib.parse.quote(lid)}/manage", payload, token=token)
     except Exception:
@@ -2717,7 +2735,7 @@ def _rate_booking(hub_url: str, sender: str, arg: str) -> str:
     token = (s or {}).get("tokens", {}).get("book") or (s or {}).get("tokens", {}).get("list")
     if not token:
         try:
-            acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["book"]})
+            acc = _access(hub_url, {"agent": sender, "acts": ["book"]})
             token = (acc[1] or {}).get("tokens", {}).get("book")
         except Exception:
             return "Sorry — the EverList hub is unreachable right now. Try again shortly."
@@ -2749,7 +2767,7 @@ def _my_bookings(hub_url: str, sender: str) -> str:
     note = ""
     if not token:
         try:
-            acc = _hub_post(hub_url, "/access", {"agent": sender, "acts": ["book"]})
+            acc = _access(hub_url, {"agent": sender, "acts": ["book"]})
             token = (acc[1] or {}).get("tokens", {}).get("book")
             note = " (as this chat's agent identity)"
         except Exception:
